@@ -33,18 +33,39 @@ enum RESERVED {
   /* terminal symbols denoted by reserved words */
   TK_AND = FIRST_RESERVED, TK_BREAK,
   TK_DO, TK_ELSE, TK_ELSEIF, TK_END, TK_FALSE, TK_FOR, TK_FUNCTION,
-  TK_GLOBAL, TK_GOTO, TK_IF, TK_IN, TK_LOCAL, TK_NIL, TK_NOT, TK_OR,
+  TK_GLOBAL, TK_GOTO, TK_IF, TK_IN, TK_LOCAL,
+#if defined(GRIT_POWER_DEFER)
+  TK_DEFER,
+#endif
+#if defined(GRIT_POWER_SWITCH)
+  TK_CASE, TK_SWITCH,
+#endif
+  TK_NIL, TK_NOT, TK_OR,
   TK_REPEAT, TK_RETURN, TK_THEN, TK_TRUE, TK_UNTIL, TK_WHILE,
   /* other terminal symbols */
   TK_IDIV, TK_CONCAT, TK_DOTS, TK_EQ, TK_GE, TK_LE, TK_NE,
   TK_SHL, TK_SHR,
   TK_DBCOLON, TK_EOS,
   TK_FLT, TK_INT, TK_NAME, TK_STRING
+#if defined(GRIT_POWER_JOAAT)
+  , TK_HASH
+#endif
+#if defined(GRIT_POWER_COMPOUND)
+  , TK_PLUSEQ, TK_MINUSEQ, TK_MULTEQ, TK_DIVEQ, TK_SHLEQ, TK_SHREQ, TK_BANDEQ, TK_BOREQ, TK_POWEQ
+#endif
+#if defined(GRIT_POWER_INTERP)
+  , TK_INTERPBEGIN, TK_INTERPMID, TK_INTERPEND
+#endif
+#if defined(GRIT_POWER_COALESCE)
+  , TK_COALESCE, TK_COALESCEEQ
+#endif
 };
 
 /* number of reserved words */
 #define NUM_RESERVED	(cast_int(TK_WHILE-FIRST_RESERVED + 1))
 
+/* ORDER RESERVED */
+#define opeqexpr(t) ((t) >= TK_PLUSEQ && (t) <= TK_POWEQ)
 
 typedef union {
   lua_Number r;
@@ -61,6 +82,10 @@ typedef struct Token {
 
 /* state of the scanner plus state of the parser when shared by all
    functions */
+#if defined(GRIT_POWER_INTERP)
+#define LUAI_MAXINTERP 32  /* string interpolations nested inside each other */
+#endif
+
 typedef struct LexState {
   int current;  /* current character (charint) */
   int linenumber;  /* input line counter */
@@ -77,12 +102,23 @@ typedef struct LexState {
   TString *envn;  /* environment variable name */
   TString *brkn;  /* "break" name (used as a label) */
   TString *glbn;  /* "global" name (when not a reserved word) */
+#if defined(GRIT_POWER_CONTINUE)
+  TString *ctnn;
+  TString *ctnl;
+#endif
+#if defined(GRIT_POWER_INTERP)
+  int interpn;  /* string interpolations open around the current token */
+  int interpdel[LUAI_MAXINTERP];  /* their closing quotes */
+  int interpbraces[LUAI_MAXINTERP];  /* '{' open inside each one's current expression */
+#endif
 } LexState;
 
 
 LUAI_FUNC void luaX_init (lua_State *L);
+#if !defined(LUA_NO_PARSER)
 LUAI_FUNC void luaX_setinput (lua_State *L, LexState *ls, ZIO *z,
                               TString *source, int firstchar);
+#endif
 LUAI_FUNC TString *luaX_newstring (LexState *ls, const char *str, size_t l);
 LUAI_FUNC void luaX_next (LexState *ls);
 LUAI_FUNC int luaX_lookahead (LexState *ls);

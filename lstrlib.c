@@ -87,8 +87,10 @@ static int str_sub (lua_State *L) {
   const char *s = luaL_checklstring(L, 1, &l);
   size_t start = posrelatI(luaL_checkinteger(L, 2), l);
   size_t end = getendpos(L, 3, -1, l);
-  if (start <= end)
+  if (start <= end) {
     lua_pushlstring(L, s + start - 1, (end - start) + 1);
+    luaL_checkhook(L, (end - start) + 1);
+  }
   else lua_pushliteral(L, "");
   return 1;
 }
@@ -102,6 +104,7 @@ static int str_reverse (lua_State *L) {
   for (i = 0; i < l; i++)
     p[i] = s[l - i - 1];
   luaL_pushresultsize(&b, l);
+  luaL_checkhook(L, l);
   return 1;
 }
 
@@ -115,6 +118,7 @@ static int str_lower (lua_State *L) {
   for (i=0; i<l; i++)
     p[i] = cast_char(tolower(cast_uchar(s[i])));
   luaL_pushresultsize(&b, l);
+  luaL_checkhook(L, l);
   return 1;
 }
 
@@ -128,8 +132,67 @@ static int str_upper (lua_State *L) {
   for (i=0; i<l; i++)
     p[i] = cast_char(toupper(cast_uchar(s[i])));
   luaL_pushresultsize(&b, l);
+  luaL_checkhook(L, l);
   return 1;
 }
+
+
+#if defined(GRIT_POWER_FINDSPLIT)
+#define SPLITPIECE	64
+
+static int str_splitby (lua_State *L) {
+  size_t l, lsep;
+  const char *s = luaL_checklstring(L, 1, &l);
+  const char *sep = luaL_optlstring(L, 2, ",", &lsep);
+  size_t pieces = 0;
+  size_t start = 0;
+  size_t i = 0;
+  lua_Integer n = 0;
+  if (lsep == 0)
+    pieces = l;
+  else {
+    while (i + lsep <= l) {
+      if (memcmp(s + i, sep, lsep) == 0) {
+        pieces++;
+        i += lsep;
+      }
+      else
+        i++;
+    }
+    pieces++;
+  }
+  if (l_unlikely(pieces >= (size_t)INT_MAX || pieces > (MAX_SIZE - l) / SPLITPIECE))
+    return luaL_error(L, "resulting table too large");
+#if defined(GRIT_POWER_ALLOWANCE)
+  if (l_unlikely(!lua_allows(L, pieces * SPLITPIECE + l)))
+    return luaL_error(L, "resulting table too large");
+#endif
+  lua_createtable(L, (int)pieces, 0);
+  if (lsep == 0) {
+    for (i = 0; i < l; i++) {
+      lua_pushlstring(L, s + i, 1);
+      lua_rawseti(L, -2, ++n);
+    }
+  }
+  else {
+    i = 0;
+    while (i + lsep <= l) {
+      if (memcmp(s + i, sep, lsep) == 0) {
+        lua_pushlstring(L, s + start, i - start);
+        lua_rawseti(L, -2, ++n);
+        i += lsep;
+        start = i;
+      }
+      else
+        i++;
+    }
+    lua_pushlstring(L, s + start, l - start);
+    lua_rawseti(L, -2, ++n);
+  }
+  luaL_checkhook(L, l + pieces);
+  return 1;
+}
+#endif
 
 
 /*
@@ -148,8 +211,24 @@ static int str_rep (lua_State *L) {
     return luaL_error(L, "resulting string too large");
   else {
     size_t totallen = (cast_sizet(n) * (len + lsep)) - lsep;
+#if defined(GRIT_POWER_BUDGET)
+    size_t filled = len;
+#endif
     luaL_Buffer b;
     char *p = luaL_buffinitsize(L, &b, totallen);
+#if defined(GRIT_POWER_BUDGET)
+    /* copy by doubling: a few large copies instead of 'n' small ones */
+    memcpy(p, s, len * sizeof(char));
+    if (filled < totallen) {
+      memcpy(p + filled, sep, lsep * sizeof(char));
+      filled += lsep;
+    }
+    while (filled < totallen) {
+      size_t chunk = (filled < totallen - filled) ? filled : totallen - filled;
+      memcpy(p + filled, p, chunk * sizeof(char));
+      filled += chunk;
+    }
+#else
     while (n-- > 1) {  /* first n-1 copies (followed by separator) */
       memcpy(p, s, len * sizeof(char)); p += len;
       if (lsep > 0) {  /* empty 'memcpy' is not that cheap */
@@ -157,10 +236,138 @@ static int str_rep (lua_State *L) {
       }
     }
     memcpy(p, s, len * sizeof(char));  /* last copy without separator */
+#endif
     luaL_pushresultsize(&b, totallen);
+    luaL_checkhook(L, totallen);
   }
   return 1;
 }
+
+
+
+
+#if defined(GRIT_POWER_WOW)
+static int str_trim (lua_State *L) {
+  size_t len = 0;
+  const char *str = luaL_checklstring(L, 1, &len);
+  const char *delimiter = luaL_optstring(L, 2, "\t\n\v\f\r "); /* isspace */
+  size_t dlen = strlen(delimiter);  /* (memchr: a NUL byte is never a delimiter) */
+  size_t steps = 0;
+  size_t i = 0;  /* result is 'str[i .. j-1]' */
+  size_t j = len;
+
+  while (i < j && memchr(delimiter, str[i], dlen)) {
+    luaL_hooksteps(L, &steps, dlen + 1);
+    i++;
+  }
+  while (j > i && memchr(delimiter, str[j - 1], dlen)) {
+    luaL_hooksteps(L, &steps, dlen + 1);
+    j--;
+  }
+
+  lua_pushlstring(L, str + i, j - i);
+  return 1;
+}
+
+static int str_split (lua_State *L) {
+  size_t dlen = 0;
+  size_t len = 0;
+  const char *delimiter = luaL_checklstring(L, 1, &dlen);
+  const char *str = luaL_checklstring(L, 2, &len);
+  lua_Integer limit = luaL_optinteger(L, 3, 0);
+  const char *end = str + len;
+  int count = 0;
+  size_t steps = 0;
+
+  lua_settop(L, 3);  /* keep the strings while their pieces are made */
+  if (limit <= 0 || limit > 1) {  /* (a limit below 1 means no limit) */
+    const char *p;
+    for (p = str; p < end; ++p) {
+      luaL_hooksteps(L, &steps, dlen + 1);
+      if (memchr(delimiter, *p, dlen)) {
+        luaL_checkstack(L, count + 1, "too many results");
+        lua_pushlstring(L, str, cast_sizet(p - str));
+        ++count;
+        str = p + 1;
+        if (count == limit - 1)
+          break;
+      }
+    }
+  }
+
+  /* Trailing characters */
+  luaL_checkstack(L, count + 1, "too many results");
+  lua_pushlstring(L, str, cast_sizet(end - str));
+  return count + 1;
+}
+
+static int str_join (lua_State *L) {
+  size_t delimiter_length = 0;
+  const char *delimiter = luaL_checklstring(L, 1, &delimiter_length);
+  const int top = lua_gettop(L);
+  int i;
+  luaL_Buffer b;
+
+  luaL_buffinit(L, &b);
+  for (i = 2; i <= top; ++i) {
+    size_t len = 0;
+    const char *s = lua_tolstring(L, i, &len);
+    if (s == NULL)
+      return luaL_error(L, "invalid value (%s) at argument %d for 'join'", luaL_typename(L, i), i);
+    luaL_addlstring(&b, s, len);
+    if (i < top)
+      luaL_addlstring(&b, delimiter, delimiter_length);
+  }
+  luaL_checkhook(L, luaL_bufflen(&b));
+  luaL_pushresult(&b);
+  return 1;
+}
+
+static int str_concat (lua_State *L) {
+  lua_concat(L, lua_gettop(L));
+  luaL_checkhook(L, lua_rawlen(L, -1));
+  return 1;
+}
+
+static int str_tostringall (lua_State *L) {
+  int i;
+  const int top = lua_gettop(L);
+  for (i = 1; i <= top; i++) {
+    luaL_tolstring(L, i, NULL);
+    lua_replace(L, i);
+  }
+  luaL_checkhook(L, (lua_Unsigned)top);
+  return top;
+}
+#endif
+
+
+#if defined(GRIT_POWER_BLOB)
+static int str_blob (lua_State *L) {
+  const int type = lua_type(L, 1);
+  if (type == LUA_TNUMBER) {  /* Create a string blob */
+    const lua_Integer n = luaL_checkinteger(L, 1);
+    if (n <= 0)
+      return luaL_error(L, "blob length must be positive");
+    else if ((size_t)n > MAX_SIZE)
+      return luaL_error(L, "resulting string too large");
+    lua_pushblob(L, (size_t)n);
+    luaL_checkhook(L, (lua_Unsigned)n);
+    return 1;
+  }
+  else if (type == LUA_TSTRING) {  /* Convert the string into a externalizable blob */
+    lua_settop(L, 1);
+    lua_tostringblob(L, 1, NULL);
+    return 1;
+  }
+  return luaL_typeerror(L, 1, "number or string");
+}
+
+static int str_isblob (lua_State *L) {
+  lua_pushboolean(L, lua_isstringblob(L, 1));
+  return 1;
+}
+#endif
 
 
 static int str_byte (lua_State *L) {
@@ -177,6 +384,7 @@ static int str_byte (lua_State *L) {
   luaL_checkstack(L, n, "string slice too long");
   for (i=0; i<n; i++)
     lua_pushinteger(L, cast_uchar(s[posi + cast_uint(i) - 1]));
+  luaL_checkhook(L, (lua_Unsigned)n);
   return n;
 }
 
@@ -192,6 +400,7 @@ static int str_char (lua_State *L) {
     p[i - 1] = cast_char(cast_uchar(c));
   }
   luaL_pushresultsize(&b, cast_uint(n));
+  luaL_checkhook(L, (lua_Unsigned)n);
   return 1;
 }
 
@@ -364,6 +573,7 @@ typedef struct MatchState {
   lua_State *L;
   int matchdepth;  /* control for recursive depth (to avoid C stack overflow) */
   int level;  /* total number of captures (finished or unfinished) */
+  size_t hooksteps;  /* steps not yet charged to the count hook */
   struct {
     const char *init;
     ptrdiff_t len;  /* length or special value (CAP_*) */
@@ -478,7 +688,10 @@ static int singlematch (MatchState *ms, const char *s, const char *p,
     switch (*p) {
       case '.': return 1;  /* matches any char */
       case L_ESC: return match_class(c, cast_uchar(*(p+1)));
-      case '[': return matchbracketclass(c, p, ep-1);
+      case '[': {
+        luaL_hooksteps(ms->L, &ms->hooksteps, (size_t)(ep - p));
+        return matchbracketclass(c, p, ep-1);
+      }
       default:  return (cast_uchar(*p) == c);
     }
   }
@@ -495,6 +708,7 @@ static const char *matchbalance (MatchState *ms, const char *s,
     int e = *(p+1);
     int cont = 1;
     while (++s < ms->src_end) {
+      luaL_hooksteps(ms->L, &ms->hooksteps, 1);
       if (*s == e) {
         if (--cont == 0) return s+1;
       }
@@ -508,8 +722,10 @@ static const char *matchbalance (MatchState *ms, const char *s,
 static const char *max_expand (MatchState *ms, const char *s,
                                  const char *p, const char *ep) {
   ptrdiff_t i = 0;  /* counts maximum expand for item */
-  while (singlematch(ms, s + i, p, ep))
+  while (singlematch(ms, s + i, p, ep)) {
+    luaL_hooksteps(ms->L, &ms->hooksteps, 1);
     i++;
+  }
   /* keeps trying to match with the maximum repetitions */
   while (i>=0) {
     const char *res = match(ms, (s+i), ep+1);
@@ -562,6 +778,7 @@ static const char *match_capture (MatchState *ms, const char *s, int l) {
   size_t len;
   l = check_capture(ms, l);
   len = cast_sizet(ms->capture[l].len);
+  luaL_hooksteps(ms->L, &ms->hooksteps, len);
   if ((size_t)(ms->src_end-s) >= len &&
       memcmp(ms->capture[l].init, s, len) == 0)
     return s+len;
@@ -573,6 +790,7 @@ static const char *match (MatchState *ms, const char *s, const char *p) {
   if (l_unlikely(ms->matchdepth-- == 0))
     luaL_error(ms->L, "pattern too complex");
   init: /* using goto to optimize tail recursion */
+  luaL_hooksteps(ms->L, &ms->hooksteps, 1);
   if (p != ms->p_end) {  /* end of pattern? */
     switch (*p) {
       case '(': {  /* start capture */
@@ -672,15 +890,17 @@ static const char *match (MatchState *ms, const char *s, const char *p) {
 
 
 
-static const char *lmemfind (const char *s1, size_t l1,
+static const char *lmemfind (lua_State *L, const char *s1, size_t l1,
                                const char *s2, size_t l2) {
   if (l2 == 0) return s1;  /* empty strings are everywhere */
   else if (l2 > l1) return NULL;  /* avoids a negative 'l1' */
   else {
     const char *init;  /* to search for a '*s2' inside 's1' */
+    size_t steps = 0;
     l2--;  /* 1st char will be checked by 'memchr' */
     l1 = l1-l2;  /* 's2' cannot be found after that */
     while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {
+      luaL_hooksteps(L, &steps, l2 + 1);
       init++;   /* 1st char is already checked */
       if (memcmp(init, s2+1, l2) == 0)
         return init-1;
@@ -766,6 +986,7 @@ static void prepstate (MatchState *ms, lua_State *L,
   ms->src_init = s;
   ms->src_end = s + ls;
   ms->p_end = p + lp;
+  ms->hooksteps = 0;
 }
 
 
@@ -791,7 +1012,7 @@ static int str_find_aux (lua_State *L, int find) {
   /* explicit request or no special characters? */
   if (find && (lua_toboolean(L, 4) || nospecials(p, lp))) {
     /* do a plain search */
-    const char *s2 = lmemfind(s + init, ls - init, p, lp);
+    const char *s2 = lmemfind(L, s + init, ls - init, p, lp);
     if (s2) {
       lua_pushinteger(L, ct_diff2S(s2 - s) + 1);
       lua_pushinteger(L, cast_st2S(ct_diff2sz(s2 - s) + lp));
@@ -882,6 +1103,7 @@ static void add_s (MatchState *ms, luaL_Buffer *b, const char *s,
   size_t l;
   lua_State *L = ms->L;
   const char *news = lua_tolstring(L, 3, &l);
+  size_t whole = l;
   const char *p;
   while ((p = (char *)memchr(news, L_ESC, l)) != NULL) {
     luaL_addlstring(b, news, ct_diff2sz(p - news));
@@ -904,6 +1126,7 @@ static void add_s (MatchState *ms, luaL_Buffer *b, const char *s,
     news = p + 1;
   }
   luaL_addlstring(b, news, l);
+  luaL_hooksteps(L, &ms->hooksteps, whole + ct_diff2sz(e - s));
 }
 
 
@@ -953,7 +1176,7 @@ static int str_gsub (lua_State *L) {
   const char *src = luaL_checklstring(L, 1, &srcl);  /* subject */
   const char *p = luaL_checklstring(L, 2, &lp);  /* pattern */
   const char *lastmatch = NULL;  /* end of last match */
-  int tr = lua_type(L, 3);  /* replacement type */
+  int tr = lua_rawtype(L, 3);  /* replacement type */
   /* max replacements */
   lua_Integer max_s = luaL_optinteger(L, 4, cast_st2S(srcl) + 1);
   int anchor = (*p == '^');
@@ -1341,6 +1564,13 @@ static int str_format (lua_State *L) {
           break;
         }
         case 'p': {
+#if defined(LUA_SANDBOX)  /* an opaque id instead of an address */
+          char id[32];
+          checkformat(L, form, L_FMTFLAGSC, 0);
+          l_sprintf(id, sizeof(id), LUA_OPAQUEID_FMT, (LUAI_UACINT)lua_opaqueid(L, arg));
+          form[strlen(form) - 1] = 's';  /* format the id as a string */
+          nb = l_sprintf(buff, maxitem, form, id);
+#else
           const void *p = lua_topointer(L, arg);
           checkformat(L, form, L_FMTFLAGSC, 0);
           if (p == NULL) {  /* avoid calling 'printf' with argument NULL */
@@ -1348,6 +1578,7 @@ static int str_format (lua_State *L) {
             form[strlen(form) - 1] = 's';  /* format it as a string */
           }
           nb = l_sprintf(buff, maxitem, form, p);
+#endif
           break;
         }
         case 'q': {
@@ -1383,6 +1614,7 @@ static int str_format (lua_State *L) {
       luaL_addsize(&b, cast_uint(nb));
     }
   }
+  luaL_checkhook(L, luaL_bufflen(&b));
   luaL_pushresult(&b);
   return 1;
 }
@@ -1614,15 +1846,10 @@ static void copywithendian (char *dest, const char *src,
 }
 
 
-static int str_pack (lua_State *L) {
-  luaL_Buffer b;
+static void shared_pack (lua_State *L, luaL_Buffer *b, const char *fmt, int arg) {
   Header h;
-  const char *fmt = luaL_checkstring(L, 1);  /* format string */
-  int arg = 1;  /* current argument to pack */
   size_t totalsize = 0;  /* accumulate total size of result */
   initheader(L, &h);
-  lua_pushnil(L);  /* mark to separate arguments from string buffer */
-  luaL_buffinit(L, &b);
   while (*fmt != '\0') {
     unsigned ntoalign;
     size_t size;
@@ -1631,7 +1858,7 @@ static int str_pack (lua_State *L) {
                      "result too long");
     totalsize += ntoalign + size;
     while (ntoalign-- > 0)
-     luaL_addchar(&b, LUAL_PACKPADBYTE);  /* fill alignment */
+     luaL_addchar(b, LUAL_PACKPADBYTE);  /* fill alignment */
     arg++;
     switch (opt) {
       case Kint: {  /* signed integers */
@@ -1640,7 +1867,7 @@ static int str_pack (lua_State *L) {
           lua_Integer lim = (lua_Integer)1 << ((size * NB) - 1);
           luaL_argcheck(L, -lim <= n && n < lim, arg, "integer overflow");
         }
-        packint(&b, (lua_Unsigned)n, h.islittle, cast_uint(size), (n < 0));
+        packint(b, (lua_Unsigned)n, h.islittle, cast_uint(size), (n < 0));
         break;
       }
       case Kuint: {  /* unsigned integers */
@@ -1648,43 +1875,43 @@ static int str_pack (lua_State *L) {
         if (size < SZINT)  /* need overflow check? */
           luaL_argcheck(L, (lua_Unsigned)n < ((lua_Unsigned)1 << (size * NB)),
                            arg, "unsigned overflow");
-        packint(&b, (lua_Unsigned)n, h.islittle, cast_uint(size), 0);
+        packint(b, (lua_Unsigned)n, h.islittle, cast_uint(size), 0);
         break;
       }
       case Kfloat: {  /* C float */
         float f = (float)luaL_checknumber(L, arg);  /* get argument */
-        char *buff = luaL_prepbuffsize(&b, sizeof(f));
+        char *buff = luaL_prepbuffsize(b, sizeof(f));
         /* move 'f' to final result, correcting endianness if needed */
         copywithendian(buff, (char *)&f, sizeof(f), h.islittle);
-        luaL_addsize(&b, size);
+        luaL_addsize(b, size);
         break;
       }
       case Knumber: {  /* Lua float */
         lua_Number f = luaL_checknumber(L, arg);  /* get argument */
-        char *buff = luaL_prepbuffsize(&b, sizeof(f));
+        char *buff = luaL_prepbuffsize(b, sizeof(f));
         /* move 'f' to final result, correcting endianness if needed */
         copywithendian(buff, (char *)&f, sizeof(f), h.islittle);
-        luaL_addsize(&b, size);
+        luaL_addsize(b, size);
         break;
       }
       case Kdouble: {  /* C double */
         double f = (double)luaL_checknumber(L, arg);  /* get argument */
-        char *buff = luaL_prepbuffsize(&b, sizeof(f));
+        char *buff = luaL_prepbuffsize(b, sizeof(f));
         /* move 'f' to final result, correcting endianness if needed */
         copywithendian(buff, (char *)&f, sizeof(f), h.islittle);
-        luaL_addsize(&b, size);
+        luaL_addsize(b, size);
         break;
       }
       case Kchar: {  /* fixed-size string */
         size_t len;
         const char *s = luaL_checklstring(L, arg, &len);
         luaL_argcheck(L, len <= size, arg, "string longer than given size");
-        luaL_addlstring(&b, s, len);  /* add string */
+        luaL_addlstring(b, s, len);  /* add string */
         if (len < size) {  /* does it need padding? */
           size_t psize = size - len;  /* pad size */
-          char *buff = luaL_prepbuffsize(&b, psize);
+          char *buff = luaL_prepbuffsize(b, psize);
           memset(buff, LUAL_PACKPADBYTE, psize);
-          luaL_addsize(&b, psize);
+          luaL_addsize(b, psize);
         }
         break;
       }
@@ -1695,8 +1922,8 @@ static int str_pack (lua_State *L) {
                          len < ((lua_Unsigned)1 << (size * NB)),
                          arg, "string length does not fit in given size");
         /* pack length */
-        packint(&b, (lua_Unsigned)len, h.islittle, cast_uint(size), 0);
-        luaL_addlstring(&b, s, len);
+        packint(b, (lua_Unsigned)len, h.islittle, cast_uint(size), 0);
+        luaL_addlstring(b, s, len);
         totalsize += len;
         break;
       }
@@ -1704,17 +1931,27 @@ static int str_pack (lua_State *L) {
         size_t len;
         const char *s = luaL_checklstring(L, arg, &len);
         luaL_argcheck(L, strlen(s) == len, arg, "string contains zeros");
-        luaL_addlstring(&b, s, len);
-        luaL_addchar(&b, '\0');  /* add zero at the end */
+        luaL_addlstring(b, s, len);
+        luaL_addchar(b, '\0');  /* add zero at the end */
         totalsize += len + 1;
         break;
       }
-      case Kpadding: luaL_addchar(&b, LUAL_PACKPADBYTE);  /* FALLTHROUGH */
+      case Kpadding: luaL_addchar(b, LUAL_PACKPADBYTE);  /* FALLTHROUGH */
       case Kpaddalign: case Knop:
         arg--;  /* undo increment */
         break;
     }
   }
+  luaL_checkhook(L, luaL_bufflen(b));
+}
+
+
+static int str_pack (lua_State *L) {
+  luaL_Buffer b;
+  const char *fmt = luaL_checkstring(L, 1);  /* format string */
+  lua_pushnil(L);  /* mark to separate arguments from string buffer */
+  luaL_buffinit(L, &b);
+  shared_pack(L, &b, fmt, 1);
   luaL_pushresult(&b);
   return 1;
 }
@@ -1775,14 +2012,9 @@ static lua_Integer unpackint (lua_State *L, const char *str,
 }
 
 
-static int str_unpack (lua_State *L) {
+static int shared_unpack (lua_State *L, const char *fmt, const char *data, size_t ld, size_t pos) {
   Header h;
-  const char *fmt = luaL_checkstring(L, 1);
-  size_t ld;
-  const char *data = luaL_checklstring(L, 2, &ld);
-  size_t pos = posrelatI(luaL_optinteger(L, 3, 1), ld) - 1;
   int n = 0;  /* number of results */
-  luaL_argcheck(L, pos <= ld, 3, "initial position out of string");
   initheader(L, &h);
   while (*fmt != '\0') {
     unsigned ntoalign;
@@ -1846,11 +2078,265 @@ static int str_unpack (lua_State *L) {
     }
     pos += size;
   }
+  luaL_checkhook(L, pos + cast_uint(n));
   lua_pushinteger(L, cast_st2S(pos) + 1);  /* next position */
   return n + 1;
 }
 
+
+static int str_unpack (lua_State *L) {
+  const char *fmt = luaL_checkstring(L, 1);
+  size_t ld;
+  const char *data = luaL_checklstring(L, 2, &ld);
+  size_t pos = posrelatI(luaL_optinteger(L, 3, 1), ld) - 1;
+  luaL_argcheck(L, pos <= ld, 3, "initial position out of string");
+  return shared_unpack(L, fmt, data, ld, pos);
+}
+
+
+#if defined(GRIT_POWER_BLOB)
+/* blob_pack(blob, pos (optional), fmt, v1, v2, ···) */
+static int str_blobpack (lua_State *L) {
+  luaL_Buffer b;
+
+  char *blob;
+  const char *format;  /* string.pack format string */
+  size_t blob_len = 0;  /* length of current blob */
+  size_t offset = 0;  /* offset into blob */
+  int format_idx = 2;  /* stack index of format string */
+  if (!lua_isstringblob(L, 1))
+    return luaL_typeerror(L, 1, "blob");
+
+  blob = lua_tostringblob(L, 1, &blob_len);
+  if (lua_type(L, format_idx) == LUA_TNUMBER) {
+    format_idx = 3;  /* second argument is the format string */
+    offset = posrelatI(luaL_checkinteger(L, 2), blob_len) - 1;
+    luaL_argcheck(L, offset <= blob_len, 2, "initial position out of string");
+  }
+
+  format = luaL_checkstring(L, format_idx);
+
+  /*
+  ** Create a temporary buffer that contains the result to string.pack for the
+  ** given function parameters; ensuring the original blob is unaltered in case
+  ** of error.
+  **
+  ** On success: if the resulting pack cannot be safely copied into the
+  ** current blob instance, a new blob object must be made.
+  */
+  lua_pushnil(L);  /* [..., mark]; mark to separate arguments from string buffer */
+  luaL_buffinit(L, &b); /* [..., mark, buff_placeholder]*/
+  shared_pack(L, &b, format, format_idx);
+  if ((blob_len - offset) < b.n) {  /* Create a new blob of increased size */
+    char *new_blob = lua_pushblob(L, offset + b.n);
+    if (offset > 0)
+      memcpy(new_blob, blob, offset);
+    memcpy(new_blob + offset, b.b, b.n);
+  }
+  else {
+    memcpy(blob + offset, b.b, b.n);
+    lua_pushvalue(L, 1); /* [..., mark, buff_placeholder, result] */
+  }
+
+  if (b.b != b.init.b) /* @HACK: buffonstack */
+    lua_closeslot(L, -2);  /* close the box */
+
+  lua_rotate(L, -3, -2); /* remove box/placeholder and 'mark' */
+  lua_pop(L, 2);
+  return 1;
+}
+
+/* blob_unpack(blob [, pos], fmt) */
+static int str_blobunpack (lua_State *L) {
+  size_t blob_len = 0;  /* length of current blob */
+  size_t offset = 0;  /* offset into blob */
+  const char *blob = luaL_checklstring(L, 1, &blob_len);
+  const char *fmt;
+
+  int format_idx = 2;  /* stack index of format string */
+  if (lua_type(L, 2) == LUA_TNUMBER) {
+    format_idx = 3;  /* second argument is the format string */
+    offset = posrelatI(luaL_checkinteger(L, 2), blob_len) - 1;
+    luaL_argcheck(L, offset <= blob_len, 2, "initial position out of string");
+  }
+
+  fmt = luaL_checkstring(L, format_idx);
+  return shared_unpack(L, fmt, blob, blob_len, offset);
+}
+#endif
+
 /* }====================================================== */
+
+
+#if defined(GRIT_POWER_STDEXT)
+/* s:startswith(prefix): whether 's' begins with 'prefix' */
+static int str_startswith (lua_State *L) {
+  size_t l, lp;
+  const char *s = luaL_checklstring(L, 1, &l);
+  const char *p = luaL_checklstring(L, 2, &lp);
+  lua_pushboolean(L, lp <= l && memcmp(s, p, lp) == 0);
+  return 1;
+}
+
+
+/* s:endswith(suffix): whether 's' ends with 'suffix' */
+static int str_endswith (lua_State *L) {
+  size_t l, lp;
+  const char *s = luaL_checklstring(L, 1, &l);
+  const char *p = luaL_checklstring(L, 2, &lp);
+  lua_pushboolean(L, lp <= l && memcmp(s + (l - lp), p, lp) == 0);
+  return 1;
+}
+#endif
+
+
+#if defined(GRIT_POWER_STRBUF)
+/*
+** {======================================================
+** STRING BUFFER
+** A growable string builder. Its bytes live in a userdata kept as the
+** buffer's user value, so the collector accounts for them and nothing
+** leaks if growing fails.
+** =======================================================
+*/
+
+#define STRBUF_TNAME "string.buffer"
+
+typedef struct StrBuf {
+  char *p;  /* bytes, owned by the user value */
+  size_t n;  /* bytes in use */
+  size_t size;  /* bytes available */
+} StrBuf;
+
+
+static StrBuf *checkstrbuf (lua_State *L, int arg) {
+  return (StrBuf *)luaL_checkudata(L, arg, STRBUF_TNAME);
+}
+
+
+/* make room for 'need' more bytes in the buffer at stack index 'arg' */
+static char *strbuf_reserve (lua_State *L, StrBuf *b, int arg, size_t need) {
+  if (b->size - b->n < need) {
+    size_t size = (b->size > 0) ? b->size : LUAL_BUFFERSIZE;
+    char *p;
+    if (l_unlikely(need > MAX_SIZE - b->n))
+      luaL_error(L, "string buffer too large");
+    while (size - b->n < need)
+      size = (size <= MAX_SIZE / 2) ? size * 2 : b->n + need;
+#if defined(GRIT_POWER_ALLOWANCE)
+    if (!lua_allows(L, size)) {  /* as luaL_Buffer: fall back to the exact size */
+      size = b->n + need;
+      if (!lua_allows(L, size))
+        luaL_error(L, "string buffer too large");
+    }
+#endif
+    p = (char *)lua_newuserdatauv(L, size, 0);
+    if (b->n > 0)
+      memcpy(p, b->p, b->n);
+    lua_setiuservalue(L, arg, 1);
+    b->p = p;
+    b->size = size;
+  }
+  return b->p + b->n;
+}
+
+
+static int str_buffer (lua_State *L) {
+  lua_Integer size = luaL_optinteger(L, 1, 0);
+  StrBuf *b;
+  luaL_argcheck(L, size >= 0 && (lua_Unsigned)size <= MAX_SIZE, 1, "invalid size");
+  b = (StrBuf *)lua_newuserdatauv(L, sizeof(StrBuf), 1);
+  b->p = NULL;
+  b->n = b->size = 0;
+  luaL_setmetatable(L, STRBUF_TNAME);
+  if (size > 0)
+    strbuf_reserve(L, b, lua_gettop(L), (size_t)size);
+  return 1;
+}
+
+
+/* buf:put(...): append values as 'tostring' converts them; buffers append their bytes */
+static int strbuf_put (lua_State *L) {
+  StrBuf *b = checkstrbuf(L, 1);
+  int i;
+  int n = lua_gettop(L);
+  for (i = 2; i <= n; i++) {
+    StrBuf *other = (lua_type(L, i) == LUA_TSTRING) ? NULL : (StrBuf *)luaL_testudata(L, i, STRBUF_TNAME);
+    if (other != NULL) {
+      size_t len = other->n;
+      if (len > 0) {
+        char *dst = strbuf_reserve(L, b, 1, len);
+        memcpy(dst, other->p, len);
+        b->n += len;
+      }
+    }
+    else {
+      size_t len;
+      const char *s = (lua_type(L, i) == LUA_TSTRING) ? lua_tolstring(L, i, &len) : luaL_tolstring(L, i, &len);
+      if (len > 0) {
+        memcpy(strbuf_reserve(L, b, 1, len), s, len);
+        b->n += len;
+      }
+      lua_settop(L, n);
+    }
+  }
+  lua_settop(L, 1);
+  return 1;
+}
+
+
+/* buf:putf(fmt, ...): append string.format(fmt, ...) */
+static int strbuf_putf (lua_State *L) {
+  StrBuf *b = checkstrbuf(L, 1);
+  size_t len;
+  const char *s;
+  lua_pushcfunction(L, str_format);
+  lua_insert(L, 2);
+  lua_call(L, lua_gettop(L) - 2, 1);
+  s = lua_tolstring(L, 2, &len);
+  if (len > 0) {
+    memcpy(strbuf_reserve(L, b, 1, len), s, len);
+    b->n += len;
+  }
+  lua_settop(L, 1);
+  return 1;
+}
+
+
+static int strbuf_tostring (lua_State *L) {
+  StrBuf *b = checkstrbuf(L, 1);
+  lua_pushlstring(L, b->p, b->n);
+  return 1;
+}
+
+
+/* buf:reset(): empty the buffer, keeping its memory */
+static int strbuf_reset (lua_State *L) {
+  checkstrbuf(L, 1)->n = 0;
+  lua_settop(L, 1);
+  return 1;
+}
+
+
+static int strbuf_len (lua_State *L) {
+  lua_pushinteger(L, (lua_Integer)checkstrbuf(L, 1)->n);
+  return 1;
+}
+
+
+static const luaL_Reg strbuf_meta[] = {
+  {"put", strbuf_put},
+  {"putf", strbuf_putf},
+  {"tostring", strbuf_tostring},
+  {"reset", strbuf_reset},
+  {"__tostring", strbuf_tostring},
+  {"__len", strbuf_len},
+  {"__index", NULL},  /* placeholder */
+  {NULL, NULL}
+};
+
+/* }====================================================== */
+#endif
 
 
 static const luaL_Reg strlib[] = {
@@ -1865,12 +2351,35 @@ static const luaL_Reg strlib[] = {
   {"lower", str_lower},
   {"match", str_match},
   {"rep", str_rep},
+#if defined(GRIT_POWER_FINDSPLIT)
+  {"split", str_splitby},
+#endif
+#if defined(GRIT_POWER_WOW)
+  {"strtrim", str_trim},
+  {"strsplit", str_split},
+  {"strjoin", str_join},
+  {"strconcat", str_concat},
+  {"tostringall", str_tostringall},
+#endif
   {"reverse", str_reverse},
   {"sub", str_sub},
   {"upper", str_upper},
   {"pack", str_pack},
   {"packsize", str_packsize},
   {"unpack", str_unpack},
+#if defined(GRIT_POWER_BLOB)
+  {"blob", str_blob},
+  {"isblob", str_isblob},
+  {"blob_pack", str_blobpack},
+  {"blob_unpack", str_blobunpack},
+#endif
+#if defined(GRIT_POWER_STRBUF)
+  {"buffer", str_buffer},
+#endif
+#if defined(GRIT_POWER_STDEXT)
+  {"startswith", str_startswith},
+  {"endswith", str_endswith},
+#endif
   {NULL, NULL}
 };
 
@@ -1895,6 +2404,17 @@ static void createmetatable (lua_State *L) {
 LUAMOD_API int luaopen_string (lua_State *L) {
   luaL_newlib(L, strlib);
   createmetatable(L);
+#if defined(GRIT_POWER_STRBUF)
+  luaL_newmetatable(L, STRBUF_TNAME);
+  luaL_setfuncs(L, strbuf_meta, 0);
+  lua_pushvalue(L, -1);
+  lua_setfield(L, -2, "__index");  /* buffer methods are in the metatable */
+  lua_pop(L, 1);
+#endif
+#if defined(GRIT_POWER_FASTCALL)
+  lua_setfastcall(L, LUA_FASTSTRLEN, str_len);
+  lua_setfastcall(L, LUA_FASTSTRBYTE, str_byte);
+#endif
   return 1;
 }
 

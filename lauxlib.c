@@ -26,6 +26,7 @@
 
 #include "lauxlib.h"
 #include "llimits.h"
+#include "lglmaux.h"
 
 
 /*
@@ -197,10 +198,13 @@ LUALIB_API int luaL_argerror (lua_State *L, int arg, const char *extramsg) {
 LUALIB_API int luaL_typeerror (lua_State *L, int arg, const char *tname) {
   const char *msg;
   const char *typearg;  /* name for the type of the actual argument */
+  int rawtype = lua_rawtype(L, arg);
   if (luaL_getmetafield(L, arg, "__name") == LUA_TSTRING)
     typearg = lua_tostring(L, -1);  /* use the given type name */
   else if (lua_type(L, arg) == LUA_TLIGHTUSERDATA)
     typearg = "light userdata";  /* special name for messages */
+  else if (rawtype == LUA_TVECTOR || rawtype == LUA_TMATRIX)
+    typearg = luaglm_typename(L, arg); /* @LuaGLM: use vecN/quat/matX labels */
   else
     typearg = luaL_typename(L, arg);  /* standard name */
   msg = lua_pushfstring(L, "%s expected, got %s", tname, typearg);
@@ -314,6 +318,60 @@ LUALIB_API int luaL_execresult (lua_State *L, int stat) {
 ** =======================================================
 */
 
+#if defined(LUA_SANDBOX)
+static void exactargs(lua_State* L, int expected) {
+  int nargs = lua_gettop(L);
+  if (nargs != expected)
+    luaL_error(L, "expected %d arguments, got %d", expected, nargs);
+}
+
+/* a list of names of userdata metatable fields which can not be modified by lua code */
+static const char *const protectedmetanames[] = {
+  "__metatable", /* used by the lua [get/set]metatable functions to hide the real metatable */
+  "__gc", /* used by userdata to cleanup any native state */
+  NULL
+};
+
+/*
+** All writes from lua to the real metatable should go through this function.
+*/
+static int proxymetanewindex(lua_State* L) {
+  exactargs(L, 3);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  if (luaL_getmetafield(L, 1, "__index") != LUA_TTABLE)
+    luaL_error(L, "failed to retrieve real metatable");
+  lua_replace(L, 1); /* replace the target table with the real one */
+  if (lua_type(L, 2) == LUA_TSTRING) {
+    const char* key = lua_tostring(L, 2);
+    const char* const* names = protectedmetanames;
+    for (; *names; ++names) {
+      if (strcmp(key, *names) == 0)
+        luaL_error(L, "metatable variable '%s' is read-only", *names);
+    }
+  }
+  lua_settable(L, 1); /* attempt to write to the real table */
+  return 0;
+}
+
+/*
+** When adding a new field to the real metatable, if the value is equal to the metatable, replace it with the proxy.
+** This is to handle the `mt.__index = mt` idiom from exposing the real metatable to lua.
+*/
+static int metametanewindex(lua_State* L) {
+  exactargs(L, 3);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  if (lua_rawequal(L, 1, 3)) {
+    lua_pop(L, 1);
+    lua_pushstring(L, "__metatable");
+    if (lua_rawget(L, 1) != LUA_TTABLE)
+      luaL_error(L, "failed to retrieve proxy metatable");
+  }
+  lua_rawset(L, 1);
+  return 0;
+}
+#endif
+
+
 LUALIB_API int luaL_newmetatable (lua_State *L, const char *tname) {
   if (luaL_getmetatable(L, tname) != LUA_TNIL)  /* name already in use? */
     return 0;  /* leave previous value on top, but return 0 */
@@ -321,6 +379,23 @@ LUALIB_API int luaL_newmetatable (lua_State *L, const char *tname) {
   lua_createtable(L, 0, 2);  /* create metatable */
   lua_pushstring(L, tname);
   lua_setfield(L, -2, "__name");  /* metatable.__name = tname */
+#if defined(LUA_SANDBOX)
+  lua_createtable(L, 0, 1); /* create metametatable */
+  lua_pushcfunction(L, metametanewindex);
+  lua_setfield(L, -2, "__newindex"); /* metametatable.__newindex = metametanewindex */
+  lua_setmetatable(L, -2); /* set real metatable = metametatable */
+
+  lua_newtable(L); /* create proxy table */
+  lua_createtable(L, 0, 3); /* create proxy metatable */
+  lua_pushvalue(L, -3);
+  lua_setfield(L, -2, "__index");  /* proxymt.__index = metatable */
+  lua_pushcfunction(L, proxymetanewindex);
+  lua_setfield(L, -2, "__newindex");  /* proxymt.__newindex = proxymetanewindex */
+  lua_pushvalue(L, -2);
+  lua_setfield(L, -2, "__metatable");  /* proxymt.__metatable = proxy */
+  lua_setmetatable(L, -2); /* set proxy metatable = proxymt */
+  lua_setfield(L, -2, "__metatable");  /* metatable.__metatable = proxy */
+#endif
   lua_pushvalue(L, -1);
   lua_setfield(L, LUA_REGISTRYINDEX, tname);  /* registry.name = metatable */
   return 1;
@@ -394,7 +469,7 @@ LUALIB_API void luaL_checkstack (lua_State *L, int space, const char *msg) {
 
 
 LUALIB_API void luaL_checktype (lua_State *L, int arg, int t) {
-  if (l_unlikely(lua_type(L, arg) != t))
+  if (l_unlikely(lua_rawtype(L, arg) != t))
     tag_error(L, arg, t);
 }
 
@@ -556,6 +631,18 @@ static void newbox (lua_State *L) {
 ** Compute new size for buffer 'B', enough to accommodate extra 'sz'
 ** bytes plus one for a terminating zero.
 */
+#if defined(GRIT_POWER_ALLOWANCE)
+static size_t allowedbuffsize (luaL_Buffer *B, size_t newsize, size_t needed) {
+  size_t had = buffonstack(B) ? B->size : 0;
+  if (lua_allows(B->L, newsize - had))
+    return newsize;
+  if (!lua_allows(B->L, needed - had))
+    return cast_sizet(luaL_error(B->L, "resulting string too large"));
+  return needed;
+}
+#endif
+
+
 static size_t newbuffsize (luaL_Buffer *B, size_t sz) {
   size_t newsize = B->size;
   if (l_unlikely(sz >= MAX_SIZE - B->n))
@@ -565,6 +652,9 @@ static size_t newbuffsize (luaL_Buffer *B, size_t sz) {
     newsize += (newsize >> 1);  /* new size *= 1.5 */
   if (newsize < B->n + sz + 1)  /* not big enough? */
     newsize = B->n + sz + 1;
+#if defined(GRIT_POWER_ALLOWANCE)
+  newsize = allowedbuffsize(B, newsize, B->n + sz + 1);
+#endif
   return newsize;
 }
 
@@ -939,13 +1029,17 @@ LUALIB_API const char *luaL_tolstring (lua_State *L, int idx, size_t *len) {
       luaL_error(L, "'__tostring' must return a string");
   }
   else {
-    switch (lua_type(L, idx)) {
+    switch (lua_rawtype(L, idx)) {
       case LUA_TNUMBER: {
         char buff[LUA_N2SBUFFSZ];
         lua_numbertocstring(L, idx, buff);
         lua_pushstring(L, buff);
         break;
       }
+      case LUA_TVECTOR:
+      case LUA_TMATRIX:
+        luaglm_pushstring(L, idx);
+        break;
       case LUA_TSTRING:
         lua_pushvalue(L, idx);
         break;
@@ -955,11 +1049,23 @@ LUALIB_API const char *luaL_tolstring (lua_State *L, int idx, size_t *len) {
       case LUA_TNIL:
         lua_pushliteral(L, "nil");
         break;
+#if defined(LUA_SANDBOX)
+      case LUA_TLIGHTUSERDATA:  /* (no opaque id for a bare pointer) */
+        lua_pushliteral(L, "userdata");
+        break;
+#endif
       default: {
         int tt = luaL_getmetafield(L, idx, "__name");  /* try name */
         const char *kind = (tt == LUA_TSTRING) ? lua_tostring(L, -1) :
                                                  luaL_typename(L, idx);
+#if defined(LUA_SANDBOX)
+        char buff[64];
+        lua_Integer id = lua_opaqueid(L, idx);
+        l_sprintf(buff, 64, LUA_OPAQUEID_FMT, (LUAI_UACINT)id);
+        lua_pushfstring(L, "%s: %s", kind, buff);
+#else
         lua_pushfstring(L, "%s: %p", kind, lua_topointer(L, idx));
+#endif
         if (tt != LUA_TNIL)
           lua_remove(L, -2);  /* remove '__name' */
         break;
@@ -1022,6 +1128,10 @@ LUALIB_API void luaL_requiref (lua_State *L, const char *modname,
   lua_getfield(L, -1, modname);  /* LOADED[modname] */
   if (!lua_toboolean(L, -1)) {  /* package not already loaded? */
     lua_pop(L, 1);  /* remove field */
+#if defined(GRIT_POWER_READONLY)
+    if (lua_isreadonly(L, -1))
+      luaL_error(L, "readonly " LUA_LOADED_TABLE " table");
+#endif
     lua_pushcfunction(L, openf);
     lua_pushstring(L, modname);  /* argument to open function */
     lua_call(L, 1, 1);  /* call 'openf' to open module */
@@ -1030,8 +1140,17 @@ LUALIB_API void luaL_requiref (lua_State *L, const char *modname,
   }
   lua_remove(L, -2);  /* remove LOADED table */
   if (glb) {
+#if defined(GRIT_POWER_READONLY)
+    lua_pushglobaltable(L);
+    if (!lua_isreadonly(L, -1)) {
+      lua_pushvalue(L, -2);
+      lua_setfield(L, -2, modname);
+    }
+    lua_pop(L, 1);
+#else
     lua_pushvalue(L, -1);  /* copy of module */
     lua_setglobal(L, modname);  /* _G[modname] = module */
+#endif
   }
 }
 
@@ -1202,6 +1321,13 @@ LUALIB_API lua_State *(luaL_newstate) (void) {
   }
   return L;
 }
+
+
+#if defined(GRIT_POWER_CHECKHOOK) || defined(GRIT_POWER_BUDGET)
+LUALIB_API void (luaL_checkhook) (lua_State *L, lua_Unsigned steps) {
+  lua_checkhook(L, (steps > (lua_Unsigned)INT_MAX) ? INT_MAX : (int)steps);
+}
+#endif
 
 
 LUALIB_API void luaL_checkversion_ (lua_State *L, lua_Number ver, size_t sz) {

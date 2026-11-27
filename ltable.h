@@ -35,6 +35,13 @@
 #define setnodummy(t)		((t)->flags &= NOTBITDUMMY)
 #define setdummy(t)		((t)->flags |= BITDUMMY)
 
+#if defined(GRIT_POWER_READONLY)
+#define BITRONLY		(1 << 7)
+#define isreadonly(t)		((t)->flags & BITRONLY)
+#define setreadonly(t)		((t)->flags |= BITRONLY)
+#define setnotreadonly(t)	((t)->flags &= cast_byte(~BITRONLY))
+#endif
+
 
 
 /* allocated size for hash nodes */
@@ -173,7 +180,19 @@ LUAI_FUNC void luaH_resizearray (lua_State *L, Table *t, unsigned nasize);
 LUAI_FUNC lu_mem luaH_size (Table *t);
 LUAI_FUNC void luaH_free (lua_State *L, Table *t);
 LUAI_FUNC int luaH_next (lua_State *L, Table *t, StkId key);
+#if defined(LUA_EXT_ITERATION)
+LUAI_FUNC unsigned int luaH_rawnext (lua_State *L, Table *t, StkId v, unsigned int idx);
+#endif
 LUAI_FUNC lua_Unsigned luaH_getn (lua_State *L, Table *t);
+#if defined(GRIT_POWER_WOW)
+LUAI_FUNC int luaH_type (const Table *t);
+LUAI_FUNC lua_Unsigned luaH_wipetable (Table *t);
+LUAI_FUNC lua_Unsigned luaH_clonetable (lua_State *L, const Table *t, Table *t2);
+LUAI_FUNC lua_Unsigned luaH_compact (lua_State *L, Table *t);
+#endif
+#if defined(GRIT_POWER_READONLY)
+LUAI_FUNC void luaH_setreadonly (Table *t, int readonly);
+#endif
 
 
 #if defined(LUA_DEBUG)

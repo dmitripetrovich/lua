@@ -9,6 +9,7 @@
 #define luaconf_h
 
 #include <limits.h>
+#include <float.h>
 #include <stddef.h>
 
 
@@ -293,6 +294,11 @@
 ** ===================================================================
 */
 
+/* __has_attribute is supported on gcc >=5, clang >=2.9, and icc >=17 */
+#if !defined(__has_attribute)
+  #define __has_attribute(x) 0
+#endif
+
 /*
 @@ LUA_API is a mark for all core API functions.
 @@ LUALIB_API is a mark for all auxiliary library functions.
@@ -312,7 +318,15 @@
 
 #else				/* }{ */
 
+/*
+@@ LUA_C_LINKAGE gives the API C linkage when Lua is compiled as C++,
+** so that C code can call a C++-compiled Lua.
+*/
+#if defined(__cplusplus) && defined(LUA_C_LINKAGE)
+#define LUA_API		extern "C"
+#else
 #define LUA_API		extern
+#endif
 
 #endif				/* } */
 
@@ -410,6 +424,7 @@
 #if LUA_FLOAT_TYPE == LUA_FLOAT_FLOAT		/* { single float */
 
 #define LUA_NUMBER	float
+#define LUA_NUMBER_EPS FLT_EPSILON
 
 #define l_floatatt(n)		(FLT_##n)
 
@@ -427,6 +442,7 @@
 #elif LUA_FLOAT_TYPE == LUA_FLOAT_LONGDOUBLE	/* }{ long double */
 
 #define LUA_NUMBER	long double
+#define LUA_NUMBER_EPS LDBL_EPSILON
 
 #define l_floatatt(n)		(LDBL_##n)
 
@@ -443,14 +459,20 @@
 #elif LUA_FLOAT_TYPE == LUA_FLOAT_DOUBLE	/* }{ double */
 
 #define LUA_NUMBER	double
+#define LUA_NUMBER_EPS DBL_EPSILON
 
 #define l_floatatt(n)		(DBL_##n)
 
 #define LUAI_UACNUMBER	double
 
 #define LUA_NUMBER_FRMLEN	""
+#if defined(GRIT_COMPAT_NUMFMT)
+#define LUA_NUMBER_FMT		"%.14g"
+#define LUA_NUMBER_FMT_N	"%.14g"
+#else
 #define LUA_NUMBER_FMT		"%.15g"
 #define LUA_NUMBER_FMT_N	"%.17g"
+#endif
 
 #define l_mathop(op)		op
 
@@ -568,6 +590,8 @@
 */
 #if !defined(LUA_USE_C89)
 #define l_sprintf(s,sz,f,i)	snprintf(s,sz,f,i)
+#elif defined(LUA_USE_WINDOWS) && defined(__STDC_WANT_SECURE_LIB__)
+#define l_sprintf(s,sz,f,i)	sprintf_s(s,sz,f,i)
 #else
 #define l_sprintf(s,sz,f,i)	((void)(sz), sprintf(s,f,i))
 #endif
@@ -750,7 +774,144 @@
 ** without modifying the main part of the file.
 */
 
-
-
+#if defined(_MSC_VER)
+  #define LUA_INLINE __forceinline
+#elif __has_attribute(__always_inline__)
+  #define LUA_INLINE inline __attribute__((__always_inline__))
+#else
+  #define LUA_INLINE inline
 #endif
 
+/* Compiler-specific multi-line macro definitions */
+#if defined(_MSC_VER)
+  #define LUA_MLM_BEGIN do {
+  #define LUA_MLM_END                 \
+    __pragma(warning(push))           \
+    __pragma(warning(disable : 4127)) \
+    }                                 \
+    while (0)                         \
+    __pragma(warning(pop))
+#else
+  #define LUA_MLM_BEGIN do {
+  #define LUA_MLM_END } while (0)
+#endif
+
+/*
+@@ LUA_HAS_BUILTIN __has_builtin wrapper
+*/
+#if defined(__has_builtin)
+  #define LUA_HAS_BUILTIN(x) __has_builtin(x)
+#else
+  #define LUA_HAS_BUILTIN(x) 0
+#endif
+
+/* Language */
+/* #define GRIT_POWER_CCOMMENT */          /* C comments: slash-star ... star-slash */
+/* #define GRIT_POWER_COMPOUND */          /* += -= *= /= <<= >>= &= |= ^= */
+/* #define GRIT_POWER_INTABLE */           /* 'a, b in t' assigns t.a and t.b */
+/* #define GRIT_POWER_TABINIT */           /* '{ .x = 1 }' table field initialisers */
+/* #define GRIT_POWER_SAFENAV */           /* 'a?.b' and 'a?:m()' stop at nil */
+/* #define GRIT_POWER_IFEXPR */            /* 'if c then a else b' as an expression */
+/* #define GRIT_POWER_LAMBDA */            /* '|x| x + 1' short functions */
+/* #define GRIT_POWER_LITERAL */           /* 0b101 binary and 1.5f float literals */
+/* #define GRIT_POWER_JOAAT */             /* backtick `name` hashes at compile time, joaat() */
+/* #define GRIT_POWER_CONTINUE */          /* 'continue' in loops */
+/* #define GRIT_POWER_IMPORT */            /* cached resolution of global 'a.b.c' chains */
+/* #define GRIT_POWER_FASTCALL */          /* OP_FASTCALL for common library functions */
+/* #define GRIT_POWER_INTERP */            /* $"text {expr}" string interpolation */
+/* #define GRIT_POWER_COALESCE */          /* 'a ?? b' and 'a ??= b' */
+/* #define GRIT_POWER_DEFAULTS */          /* default parameter values: function f (a = 1) */
+/* #define GRIT_POWER_SWITCH */            /* switch / case statement */
+/* #define GRIT_POWER_DEFER */             /* 'defer ... end' statement (excludes DEFER_OLD) */
+/* #define GRIT_POWER_DEFER_OLD */         /* defer(fn) base function (excludes DEFER) */
+/* #define GRIT_POWER_NAMESPACE_SEL */     /* 'a::b' selects a field like 'a.b' (a label after an expression on the same line needs a ';') */
+
+/* Runtime */
+/* #define GRIT_POWER_READONLY */          /* read-only tables: table.freeze and friends */
+/* #define GRIT_POWER_BLOB */              /* mutable byte strings: string.blob */
+/* #define GRIT_POWER_BUDGET */            /* instruction budget callback (lua_setbudget) */
+/* #define GRIT_POWER_GCPACE */            /* host-driven incremental GC pacing (lua_gcpace) */
+/* #define GRIT_POWER_ALLOWANCE */         /* memory allowance checked before big allocations */
+/* #define GRIT_POWER_CHECKHOOK */         /* library loops charge the hook/budget per step */
+/* #define GRIT_POWER_COHOOK */            /* coroutine enter/exit hook events */
+/* #define GRIT_POWER_UHASH */             /* joaat hashes are unsigned 32-bit values */
+/* #define GRIT_POWER_UNDUMPHOOK */        /* pUndumpHook may veto binary chunks */
+/* #define GRIT_POWER_GAMELUA */           /* GameLua host API extensions */
+
+/* Libraries */
+/* #define GRIT_POWER_LIBS */              /* json and msgpack libraries (libs/) */
+/* #define GRIT_POWER_STRBUF */            /* string.buffer string builder */
+/* #define GRIT_POWER_STDEXT */            /* startswith, endswith, math.sign, math.lerp */
+/* #define GRIT_POWER_FINDSPLIT */         /* string.split and table.find */
+/* #define GRIT_POWER_EACH */              /* each() iterator */
+/* #define GRIT_POWER_WOW */               /* WoW-style helpers: strtrim, strsplit, table.wipe, ... */
+/* #define GRIT_POWER_CHRONO */            /* os.nanotime / os.microtime style clocks */
+/* #define GRIT_POWER_READLINE_HISTORY */  /* lua.c keeps a readline history file */
+
+/* Compatibility */
+/* #define GRIT_COMPAT_IPAIRS */           /* raw (metamethod-free) ipairs iteration */
+/* #define GRIT_COMPAT_GETN */             /* length hint of a resized table is its full array size */
+/* #define GRIT_COMPAT_NUMFMT */           /* floats format with "%.14g" (no round-trip retry) */
+/* #define GRIT_COMPAT_GLM */              /* gritLua GLM conventions (degrees, names) */
+
+/* Builds */
+/* #define LUA_NO_PARSER */                /* no compiler: load only accepts binary chunks */
+/* #define LUA_NO_DUMP */                  /* no lua_dump/string.dump: they fail */
+/* #define LUA_NO_BYTECODE */              /* load never accepts binary chunks */
+
+/* }================================================================== */
+
+
+/*
+** {====================================================================
+** LuaGLM Configuration
+** =====================================================================
+*/
+
+/*
+** Lua 5.4 C-API compatibility.
+** @TypeCompat: Map LUA_T{VECTOR,MATRIX} to LUA_TTABLE in lapi/lauxlib
+*/
+/*#define LUAGLM_COMPAT_5_4*/
+
+/* Enable LuaGLM backwards compatibility (implied by any GRIT_COMPAT_*) */
+#if defined(GRIT_COMPAT_GLM) || defined(GRIT_COMPAT_IPAIRS) \
+  || defined(GRIT_COMPAT_GETN) || defined(GRIT_COMPAT_NUMFMT)
+#if !defined(LUAGLM_COMPAT_GLM_CPP)
+#define LUAGLM_COMPAT_GLM_CPP
+#endif
+#endif
+
+/*
+@@ LUA_EXT_ITERATION optimizes iteration: a generic 'for' over 'pairs',
+** 'ipairs' or 'next' on a table keeps its position in the loop's unused
+** closing slot, so each step reads the next entry without a call or a
+** key lookup.
+@@ LUA_EXT_ITOA speeds up integer formatting: 'tostring', '..' and
+** lua_tolstring write integers two digits at a time from a table instead
+** of calling 'snprintf'.
+** (Both change no behaviour; the makefile turns them on.)
+*/
+
+/* }================================================================== */
+
+/*
+** {==================================================================
+** Vector and Matrix Definitions
+** ===================================================================
+*/
+
+/* Vector and Quaternion extension */
+typedef float lua_vec2[2];
+typedef float lua_vec3[3];
+typedef float lua_vec4[4];
+typedef float lua_versor[4];
+
+/* Matrix extension */
+typedef lua_vec2 lua_mat2[4];
+typedef lua_vec3 lua_mat3[4];
+typedef lua_vec4 lua_mat4[4];
+
+/* }================================================================== */
+
+#endif

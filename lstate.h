@@ -335,6 +335,9 @@ typedef struct global_State {
   TValue l_registry;
   TValue nilvalue;  /* a nil value */
   unsigned int seed;  /* randomized seed for hashes */
+#if defined(LUA_SANDBOX)
+  lua_Unsigned opaqueid;  /* last identifier given by 'lua_opaqueid' */
+#endif
   lu_byte gcparams[LUA_GCPN];
   lu_byte currentwhite;
   lu_byte gcstate;  /* state of garbage collector */
@@ -368,6 +371,22 @@ typedef struct global_State {
   TString *strcache[STRCACHE_N][STRCACHE_M];  /* cache for strings in API */
   lua_WarnFunction warnf;  /* warning function */
   void *ud_warn;         /* auxiliary data to 'warnf' */
+#if defined(GRIT_POWER_ALLOWANCE)
+  lua_Allowance allowf;
+#endif
+#if defined(GRIT_POWER_FASTCALL)
+  lua_CFunction fastfn[LUA_NUMFAST];
+#endif
+#if defined(GRIT_POWER_IMPORT)
+  lua_Unsigned importepoch;
+#endif
+#if defined(GRIT_POWER_BUDGET)
+  l_mem budget;
+  l_mem basebudget;
+  lua_Budget budgetf;
+  void *ud_budget;
+  lu_byte inbudget;  /* true while 'budgetf' runs */
+#endif
   LX mainth;  /* main thread of this state */
 } global_State;
 
@@ -400,6 +419,7 @@ union GCUnion {
   struct Proto p;
   struct lua_State th;  /* thread */
   struct UpVal upv;
+  struct GCMatrix mat;
 };
 
 
@@ -422,6 +442,7 @@ union GCUnion {
 #define gco2p(o)	gco2(LUA_VPROTO, Proto, o)
 #define gco2th(o)	gco2(LUA_VTHREAD, lua_State, o)
 #define gco2upv(o)	gco2(LUA_VUPVAL, UpVal, o)
+#define gco2mat(o)	gco2nv(LUA_TMATRIX, GCMatrix, o)
 
 
 /*

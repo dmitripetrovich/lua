@@ -17,6 +17,7 @@
 #include "lua.h"
 
 #include "lapi.h"
+#include "lglmaux.h"
 #include "ldebug.h"
 #include "ldo.h"
 #include "lfunc.h"
@@ -87,7 +88,7 @@ static void LUAI_TRY (lua_State *L, lua_longjmp *c, Pfunc f, void *ud) {
       throw;  /* rethrow to upper level */
   }
   catch (...) {  /* non-Lua exception */
-    c->status = -1;  /* create some error code */
+    c->status = cast(TStatus, -1);  /* create some error code */
   }
 }
 
@@ -469,6 +470,56 @@ void luaD_hook (lua_State *L, int event, int line,
   }
 }
 
+#if defined(GRIT_POWER_BUDGET)
+static void callbudget (lua_State *L, void *ud) {
+  global_State *g = G(L);
+  UNUSED(ud);
+  (*g->budgetf)(L, g->ud_budget);
+}
+
+
+/*
+** Call the budget function. It runs protected and without the message
+** handler, so an error it raises (the usual way to stop a script) finds
+** this thread as it was; the error is then raised again from here, where
+** the message handler runs under the budget like any other code.
+** 'inbudget' (not 'allowhook', which finalizers clear) stops the budget
+** function from being re-entered, so finalizers are budgeted too.
+*/
+void luaD_budget (lua_State *L) {
+  global_State *g = G(L);
+  g->budget = g->basebudget;
+  if (g->budgetf && !g->inbudget) {
+    CallInfo *ci = L->ci;
+    ptrdiff_t top = savestack(L, L->top.p);
+    ptrdiff_t ci_top = savestack(L, ci->top.p);
+    ptrdiff_t old_errfunc = L->errfunc;
+    TStatus status;
+    if (isLua(ci) && L->top.p < ci->top.p)
+      L->top.p = ci->top.p;
+    luaD_checkstack(L, LUA_MINSTACK);
+    if (ci->top.p < L->top.p + LUA_MINSTACK)
+      ci->top.p = L->top.p + LUA_MINSTACK;
+    g->inbudget = 1;
+    L->errfunc = 0;
+    lua_unlock(L);
+    status = luaD_rawrunprotected(L, callbudget, NULL);
+    lua_lock(L);
+    L->errfunc = old_errfunc;
+    g->inbudget = 0;
+    ci->top.p = restorestack(L, ci_top);
+    if (l_unlikely(status != LUA_OK)) {
+      StkId oldtop = restorestack(L, top);
+      setobjs2s(L, oldtop, L->top.p - 1);  /* move error object */
+      L->top.p = oldtop + 1;
+      if (status == LUA_ERRRUN)
+        luaG_errormsg(L);  /* call message handler, then raise */
+      luaD_throw(L, status);
+    }
+    L->top.p = restorestack(L, top);
+  }
+}
+#endif
 
 /*
 ** Executes a call hook for Lua functions. This function is called
@@ -513,6 +564,12 @@ static void rethook (lua_State *L, CallInfo *ci, int nres) {
 }
 
 
+#if defined(LUAGLM_COMPAT_GLM_CPP)
+/* Unpack the first vector/matrix object */
+static int lglm_callunpack (lua_State *L) { return luaglm_unpack(L, 1); }
+#endif
+
+
 /*
 ** Check whether 'func' has a '__call' metafield. If so, put it in the
 ** stack, below original 'func', so that 'luaD_precall' can call it.
@@ -523,11 +580,23 @@ static void rethook (lua_State *L, CallInfo *ci, int nres) {
 **  Raise an error if this counter overflows.
 */
 static unsigned tryfuncTM (lua_State *L, StkId func, unsigned status) {
+#if defined(LUAGLM_COMPAT_GLM_CPP)
+  TValue unpack_fallback;
+#endif
   const TValue *tm;
   StkId p;
   tm = luaT_gettmbyobj(L, s2v(func), TM_CALL);
-  if (l_unlikely(ttisnil(tm)))  /* no metamethod? */
-    luaG_callerror(L, s2v(func));
+  if (l_unlikely(ttisnil(tm))) {  /* no metamethod? */
+#if defined(LUAGLM_COMPAT_GLM_CPP)
+    /* Default _call operators for vectors and matrices unpack its contents */
+    if (ttisglm(s2v(func))) {
+      setfvalue(&unpack_fallback, lglm_callunpack);
+      tm = &unpack_fallback;
+    }
+    else
+#endif
+    luaG_callerror(L, s2v(func));  /* nothing to call */
+  }
   for (p = L->top.p; p > func; p--)  /* open space for metamethod */
     setobjs2s(L, p, p-1);
   L->top.p++;  /* stack space pre-allocated by the caller */
@@ -645,6 +714,7 @@ l_sinline int precallC (lua_State *L, StkId func, unsigned status,
                                             lua_CFunction f) {
   int n;  /* number of returns */
   CallInfo *ci;
+  luaD_checkbudgetp(L, func);
   checkstackp(L, LUA_MINSTACK, func);  /* ensure minimum stack size */
   L->ci = ci = prepCallInfo(L, func, status | CIST_C,
                                L->top.p + LUA_MINSTACK);
@@ -682,6 +752,7 @@ int luaD_pretailcall (lua_State *L, CallInfo *ci, StkId func,
       int fsize = p->maxstacksize;  /* frame size */
       int nfixparams = p->numparams;
       int i;
+      luaD_checkbudgetp(L, func);
       checkstackp(L, fsize - delta, func);
       ci->func.p -= delta;  /* restore 'func' (if vararg) */
       for (i = 0; i < narg1; i++)  /* move down function and arguments */
@@ -731,6 +802,7 @@ CallInfo *luaD_precall (lua_State *L, StkId func, int nresults) {
       int narg = cast_int(L->top.p - func) - 1;  /* number of real arguments */
       int nfixparams = p->numparams;
       int fsize = p->maxstacksize;  /* frame size */
+      luaD_checkbudgetp(L, func);
       checkstackp(L, fsize, func);
       L->ci = ci = prepCallInfo(L, func, status, func + 1 + fsize);
       ci->u.l.savedpc = p->code;  /* starting point */
@@ -983,6 +1055,10 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs,
   L->nCcalls++;
   luai_userstateresume(L, nargs);
   api_checkpop(L, (L->status == LUA_OK) ? nargs + 1 : nargs);
+#if defined(GRIT_POWER_COHOOK)
+  if (l_unlikely(L->hookmask & LUA_MASKCOENTER))
+    luaD_hook(L, LUA_HOOKCOENTER, -1, 0, 0);
+#endif
   status = luaD_rawrunprotected(L, resume, &nargs);
    /* continue running after recoverable errors */
   status = precover(L, status);
@@ -995,6 +1071,10 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs,
   }
   *nresults = (status == LUA_YIELD) ? L->ci->u2.nyield
                                     : cast_int(L->top.p - (L->ci->func.p + 1));
+#if defined(GRIT_POWER_COHOOK)
+  if (l_unlikely(L->hookmask & LUA_MASKCOEXIT))
+    luaD_hook(L, LUA_HOOKCOEXIT, -1, 0, 0);
+#endif
   lua_unlock(L);
   return APIstatus(status);
 }
@@ -1138,12 +1218,17 @@ static void f_parser (lua_State *L, void *ud) {
   sethvalue2s(L, L->top.p++, anchor);  /* anchor the anchor table */
   c = zgetc(p->z);  /* read first character */
   if (c == LUA_SIGNATURE[0]) {
+#if defined(LUA_NO_BYTECODE)
+    luaO_pushfstring(L, "attempting to load a binary chunk (disabled by this interpreter)");
+    luaD_throw(L, LUA_ERRSYNTAX);
+#else
     int fixed = 0;
     if (strchr(mode, 'B') != NULL)
       fixed = 1;
     else
       checkmode(L, mode, "binary");
-    cl = luaU_undump(L, p->z, anchor, p->name, fixed);
+    cl = luaU_undump(L, p->z, &p->buff, anchor, p->name, fixed);
+#endif
   }
   else {
     checkmode(L, mode, "text");

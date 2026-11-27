@@ -7,7 +7,7 @@ global <const> *
 global _soft, _port, _nomsg
 global T
 
-local version = "Lua 5.5"
+local version = "LuaGLM 5.5"
 if _VERSION ~= version then
   io.stderr:write("This test suite is for ", version,
                   ", not for ", _VERSION, "\nExiting tests")
@@ -198,6 +198,22 @@ dofile('sort.lua', true)
 dofile('bitwise.lua')
 assert(dofile('verybig.lua', true) == 10); collectgarbage()
 dofile('files.lua')
+
+-- LuaGLM extensions
+dofile('ext.lua')
+if package.preload.json then   -- json and msgpack libraries (GRIT_POWER_LIBS)
+  dofile('json.lua')
+  dofile('msgpack.lua')
+else
+  Message("\n >>> json and msgpack not compiled: skipping json.lua and msgpack.lua <<<\n")
+end
+dofile('readonly.lua')
+dofile('lglm.lua')
+if load("defer end") then   -- 'defer' statement (GRIT_POWER_DEFER)
+  dofile('defer.lua')
+else
+  Message("\n >>> defer statement not compiled: skipping defer.lua <<<\n")
+end
 
 if #msgs > 0 then
   local m = table.concat(msgs, "\n  ")

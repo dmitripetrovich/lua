@@ -129,6 +129,119 @@
 #endif				/* } */
 /* }================================================================== */
 
+/*
+** {==================================================================
+** High-Resolution Time Stamps
+** ===================================================================
+*/
+#if defined(GRIT_POWER_CHRONO)
+
+#define LUA_SYS_CLOCK /* os_nanotime enabled */
+#define LUA_SYS_RDTSC /* os_rdtsc & os_rdtscp enabled */
+
+#if defined(__cplusplus) && __cplusplus >= 201103L
+  #include <chrono>
+  #define LUA_CLOCK_CHRONO
+#elif defined(_WIN32)
+  #define WIN32_LEAN_AND_MEAN
+  #include <windows.h>
+  #define LUA_CLOCK_QPC
+#elif defined(__APPLE__)
+  #define LUA_CLOCK_MONOTONIC  /* clock_gettime: macOS 10.12 and later */
+#elif defined(__unix__)
+  #include <unistd.h>
+  #if defined(_POSIX_TIMERS) && _POSIX_TIMERS > 0 && defined(_POSIX_MONOTONIC_CLOCK) && _POSIX_MONOTONIC_CLOCK >= 0
+    #define LUA_CLOCK_MONOTONIC
+  #else
+    #include <sys/time.h>
+    #define LUA_CLOCK_TIMEOFDAY  /* no monotonic clock: wall-clock time */
+  #endif
+#else
+  #undef LUA_SYS_CLOCK
+#endif
+
+#if defined(_MSC_VER) && defined(_M_X64)
+  #include <intrin.h>
+#elif defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
+  #include <x86intrin.h>
+#else
+  #undef LUA_SYS_RDTSC
+#endif
+
+#if defined(LUA_SYS_CLOCK)
+/*
+** Current time of a monotonic clock in units of 1/'persec' seconds
+** (computed in 64 bits; a 32-bit lua_Integer wraps, which 'deltatime'
+** handles).
+*/
+static long long clocktime (lua_State *L, long long persec) {
+#if defined(LUA_CLOCK_CHRONO)
+  namespace sc = std::chrono;
+  auto now = sc::steady_clock::now().time_since_epoch();
+  UNUSED(L);
+  if (persec == 1000000)
+    return (long long)sc::duration_cast<sc::microseconds>(now).count();
+  return (long long)sc::duration_cast<sc::nanoseconds>(now).count();
+#elif defined(LUA_CLOCK_QPC)
+  LARGE_INTEGER freq;
+  LARGE_INTEGER now;
+  UNUSED(L);
+  QueryPerformanceFrequency(&freq);  /* fixed at boot, so no caching needed */
+  QueryPerformanceCounter(&now);
+  /* scale in two steps so that 'now * persec' cannot overflow */
+  return (long long)((now.QuadPart / freq.QuadPart) * persec + (now.QuadPart % freq.QuadPart) * persec / freq.QuadPart);
+#elif defined(LUA_CLOCK_MONOTONIC)
+  struct timespec spec;
+  if (clock_gettime(CLOCK_MONOTONIC, &spec) != 0)
+    luaL_error(L, "clock_gettime() failed: %s", strerror(errno));
+  return (long long)spec.tv_sec * persec + (long long)spec.tv_nsec / (1000000000 / persec);
+#else
+  struct timeval spec;
+  if (gettimeofday(&spec, NULL) < 0)
+    luaL_error(L, "gettimeofday() failed: %s", strerror(errno));
+  return (long long)spec.tv_sec * persec + (long long)spec.tv_usec * persec / 1000000;
+#endif
+}
+
+static int os_deltatime(lua_State *L) {
+  const lua_Unsigned end = l_castS2U(luaL_checkinteger(L, 1));
+  const lua_Unsigned start = l_castS2U(luaL_checkinteger(L, 2));
+  lua_pushinteger(L, (lua_Integer)(start <= end ? (end - start) : (start - end)));
+  return 1;
+}
+
+static int os_microtime(lua_State *L) {
+  l_pushtime(L, clocktime(L, 1000000));
+  return 1;
+}
+
+#if !defined(LUA_32BITS)
+static int os_nanotime(lua_State *L) {
+  l_pushtime(L, clocktime(L, 1000000000));
+  return 1;
+}
+#endif
+#endif
+
+/*
+** Sample the rdtsc (Read Time-Stamp Counter) instruction. Returning the process
+** time stamp: cycle references since last reset.
+*/
+#if defined(LUA_SYS_RDTSC)
+static int os_rdtsc(lua_State *L) {
+  l_pushtime(L, __rdtsc());
+  return 1;
+}
+
+static int os_rdtscp(lua_State *L) {
+  unsigned int aux;
+  l_pushtime(L, __rdtscp(&aux));
+  return 1;
+}
+#endif
+
+#endif
+/* }================================================================== */
 
 #if !defined(l_system)
 #if defined(LUA_USE_IOS)
@@ -427,6 +540,19 @@ static const luaL_Reg syslib[] = {
   {"setlocale", os_setlocale},
   {"time", os_time},
   {"tmpname", os_tmpname},
+#if defined(GRIT_POWER_CHRONO)
+  #if defined(LUA_SYS_CLOCK)
+  { "deltatime", os_deltatime },
+  { "microtime", os_microtime },
+  #if !defined(LUA_32BITS)
+  { "nanotime", os_nanotime },
+  #endif
+  #endif
+  #if defined(LUA_SYS_RDTSC)
+  { "rdtsc", os_rdtsc },
+  { "rdtscp", os_rdtscp },
+  #endif
+#endif
   {NULL, NULL}
 };
 

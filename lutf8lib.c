@@ -108,6 +108,7 @@ static int utflen (lua_State *L) {
     posi = ct_diff2S(s1 - s);
     n++;
   }
+  luaL_checkhook(L, l_castS2U(n));
   lua_pushinteger(L, n);
   return 1;
 }
@@ -142,6 +143,7 @@ static int codepoint (lua_State *L) {
     lua_pushinteger(L, l_castU2S(code));
     n++;
   }
+  luaL_checkhook(L, (lua_Unsigned)n);
   return n;
 }
 
@@ -168,6 +170,7 @@ static int utfchar (lua_State *L) {
       pushutfchar(L, i);
       luaL_addvalue(&b);
     }
+    luaL_checkhook(L, luaL_bufflen(&b));
     luaL_pushresult(&b);
   }
   return 1;
@@ -183,9 +186,11 @@ static int byteoffset (lua_State *L) {
   const char *s = luaL_checklstring(L, 1, &len);
   lua_Integer n  = luaL_checkinteger(L, 2);
   lua_Integer posi = (n >= 0) ? 1 : cast_st2S(len) + 1;
+  lua_Integer start;
   posi = u_posrelat(luaL_optinteger(L, 3, posi), len);
   luaL_argcheck(L, 1 <= posi && --posi <= (lua_Integer)len, 3,
                    "position out of bounds");
+  start = posi;
   if (n == 0) {
     /* find beginning of current byte sequence */
     while (posi > 0 && iscontp(s + posi)) posi--;
@@ -211,6 +216,7 @@ static int byteoffset (lua_State *L) {
       }
     }
   }
+  luaL_checkhook(L, l_castS2U((posi > start) ? posi - start : start - posi));
   if (n != 0) {  /* did not find given character? */
     luaL_pushfail(L);
     return 1;
@@ -226,6 +232,87 @@ static int byteoffset (lua_State *L) {
   lua_pushinteger(L, posi + 1);  /* 'posi' now is the final position */
   return 2;
 }
+
+
+#if defined(GRIT_POWER_WOW)
+/*
+** Number of UTF-16 code units needed for 's[0 .. len-1]', or -1 if it is
+** not well-formed UTF-8 (code points beyond the BMP take a surrogate pair)
+*/
+static lua_Integer utf8_to_utf16_length(const char *s, size_t len) {
+  const char *end = s + len;
+  lua_Integer n = 0;
+  while (s < end) {
+    l_uint32 code;
+    const char *next = utf8_decode(s, &code, 1);
+    if (next == NULL || next > end)
+      return -1;
+    n += (code > 0xFFFF) ? 2 : 1;
+    s = next;
+  }
+  return n;
+}
+
+/* Simple case folding: ASCII, Latin-1, basic Greek and Cyrillic capitals */
+static l_uint32 utf8_fold(l_uint32 c) {
+  if ((c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3AB && c != 0x3A2) || (c >= 0x410 && c <= 0x42F))
+    return c + 0x20;
+  if (c >= 0x400 && c <= 0x40F)
+    return c + 0x50;
+  return c;
+}
+
+/* Decode the code point at 's'; an invalid sequence counts as one byte */
+static size_t utf8_foldnext(const char *s, l_uint32 *c) {
+  const char *e = utf8_decode(s, c, 0);
+  if (e == NULL) {
+    *c = (unsigned char)*s;
+    return 1;
+  }
+  *c = utf8_fold(*c);
+  return (size_t)(e - s);
+}
+
+static int strcmputf8i(lua_State *L) {
+  size_t l1 = 0, l2 = 0;
+  const char *s1 = luaL_checklstring(L, 1, &l1);
+  const char *s2 = luaL_checklstring(L, 2, &l2);
+  size_t n1 = 0, n2 = 0;
+  lua_Unsigned steps = 0;
+  while (n1 < l1 && n2 < l2) {
+    l_uint32 c1, c2;
+    n1 += utf8_foldnext(s1 + n1, &c1);
+    n2 += utf8_foldnext(s2 + n2, &c2);
+    steps++;
+    if (c1 != c2) {
+      luaL_checkhook(L, steps);
+      lua_pushinteger(L, c1 < c2 ? -1 : 1);
+      return 1;
+    }
+  }
+  luaL_checkhook(L, steps);
+  lua_pushinteger(L, (n1 < l1) ? 1 : ((n2 < l2) ? -1 : 0));
+  return 1;
+}
+
+/*
+** utf16len(s [, i [, j]]) --> number of UTF-16 code units for the
+** characters in the range [i,j], or -1 if 's' is not well formed there
+*/
+static int utf16len (lua_State *L) {
+  size_t len;  /* string length in bytes */
+  const char *s = luaL_checklstring(L, 1, &len);
+  lua_Integer posi = u_posrelat(luaL_optinteger(L, 2, 1), len);
+  lua_Integer posj = u_posrelat(luaL_optinteger(L, 3, -1), len);
+  luaL_argcheck(L, 1 <= posi && --posi <= (lua_Integer)len, 2, "initial position out of bounds");
+  luaL_argcheck(L, --posj < (lua_Integer)len, 3, "final position out of bounds");
+
+  len = (posi <= posj) ? (size_t)(posj - posi + 1) : 0;  /* empty if j < i */
+  lua_pushinteger(L, utf8_to_utf16_length(s + posi, len));
+  luaL_checkhook(L, len);
+  return 1;
+}
+#endif
 
 
 static int iter_aux (lua_State *L, int strict) {
@@ -278,6 +365,11 @@ static const luaL_Reg funcs[] = {
   {"codepoint", codepoint},
   {"char", utfchar},
   {"len", utflen},
+#if defined(GRIT_POWER_WOW)
+  {"strlenutf8", utflen},
+  {"strcmputf8i", strcmputf8i},
+  {"len16", utf16len},
+#endif
   {"codes", iter_codes},
   /* placeholders */
   {"charpattern", NULL},

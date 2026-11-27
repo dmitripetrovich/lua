@@ -34,6 +34,7 @@
 #include "lgc.h"
 #include "lmem.h"
 #include "lobject.h"
+#include "lglmcore.h"
 #include "lstate.h"
 #include "lstring.h"
 #include "ltable.h"
@@ -195,6 +196,8 @@ static Node *mainpositionTV (const Table *t, const TValue *key) {
       lua_Number n = fltvalue(key);
       return hashmod(t, l_hashfloat(n));
     }
+    case LUA_VVECTOR2: case LUA_VVECTOR3: case LUA_VVECTOR4: case LUA_VQUAT:
+      return hashpow2(t, lvec_hashkey(key));
     case LUA_VSHRSTR: {
       TString *ts = tsvalue(key);
       return hashstr(t, ts);
@@ -215,6 +218,9 @@ static Node *mainpositionTV (const Table *t, const TValue *key) {
       lua_CFunction f = fvalue(key);
       return hashpointer(t, f);
     }
+#if defined(GRIT_POWER_BLOB)
+    case LUA_VBLOBSTR:  /* blobs stored by pointer */
+#endif
     default: {
       GCObject *o = gcvalue(key);
       return hashpointer(t, o);
@@ -276,6 +282,11 @@ static int equalkey (const TValue *k1, const Node *n2, int deadok) {
         return fvalue(k1) == fvalueraw(keyval(n2));
       case ctb(LUA_VLNGSTR):
         return luaS_eqstr(tsvalue(k1), keystrval(n2));
+      case LUA_VVECTOR2: case LUA_VVECTOR3: case LUA_VVECTOR4: case LUA_VQUAT:
+        return lvec_equalkey(k1, n2, keytt(n2));
+#if defined(GRIT_POWER_BLOB)
+      case ctb(LUA_VBLOBSTR):  /* blobs stored by pointer */
+#endif
       default:
         return gcvalue(k1) == gcvalueraw(keyval(n2));
     }
@@ -379,6 +390,36 @@ int luaH_next (lua_State *L, Table *t, StkId key) {
   }
   return 0;  /* no more elements */
 }
+
+
+#if defined(LUA_EXT_ITERATION)
+/*
+** 'luaH_next' for an optimized 'for' loop: starts at position 'idx' (0 for
+** the first entry) instead of finding a key, puts the next entry's key and
+** value at 'v' and 'v + 1', and returns the position after it (0 when there
+** are no more entries).
+*/
+unsigned int luaH_rawnext (lua_State *L, Table *t, StkId v, unsigned int idx) {
+  unsigned int asize = t->asize;
+  for (; idx < asize; idx++) {  /* try first array part */
+    lu_byte tag = *getArrTag(t, idx);
+    if (!tagisempty(tag)) {  /* a non-empty entry? */
+      setivalue(s2v(v), cast_int(idx) + 1);
+      farr2val(t, idx, tag, s2v(v + 1));
+      return idx + 1;
+    }
+  }
+  for (idx -= asize; idx < sizenode(t); idx++) {  /* hash part */
+    Node *n = gnode(t, idx);
+    if (!isempty(gval(n))) {  /* a non-empty entry? */
+      getnodekey(L, s2v(v), n);
+      setobj2s(L, v + 1, gval(n));
+      return idx + asize + 1;
+    }
+  }
+  return 0;  /* no more elements */
+}
+#endif
 
 
 /* Extra space in Node array if it has a lastfree entry */
@@ -739,7 +780,11 @@ void luaH_resize (lua_State *L, Table *t, unsigned newasize,
   t->array = newarray;  /* set new array part */
   t->asize = newasize;
   if (newarray != NULL)
+#if defined(GRIT_COMPAT_GETN)
+    *lenhint(t) = newasize;
+#else
     *lenhint(t) = newasize / 2u;  /* set an initial hint */
+#endif
   clearNewSlice(t, oldasize, newasize);
   /* re-insert elements from old hash part into new parts */
   reinserthash(L, &newt, t);  /* 'newt' now has the old hash */
@@ -800,6 +845,9 @@ Table *luaH_new (lua_State *L) {
   Table *t = gco2t(o);
   t->metatable = NULL;
   t->flags = maskflags;  /* table has no metamethod fields */
+#if defined(GRIT_POWER_IMPORT) && defined(LUA_DEBUG)
+  t->imported = 0;
+#endif
   t->array = NULL;
   t->asize = 0;
   setnodevector(L, t, 0);
@@ -1168,6 +1216,10 @@ void luaH_finishset (lua_State *L, Table *t, const TValue *key,
       else if (l_unlikely(luai_numisnan(f)))
         luaG_runerror(L, "table index is NaN");
     }
+    else if (ttisvector(key)) {
+      if (l_unlikely(!lvec_validkey(key)))
+        luaG_runerror(L, "vector index has a NaN element");
+    }
     else if (isextstr(key)) {  /* external string? */
       /* If string is short, must internalize it to be used as table key */
       TString *ts = luaS_normstr(L, tsvalue(key));
@@ -1342,6 +1394,116 @@ lua_Unsigned luaH_getn (lua_State *L, Table *t) {
     return hash_search(L, t, asize);
 }
 
+
+#if defined(GRIT_POWER_WOW)
+#include <string.h>
+
+int luaH_type (const Table *t) {
+  if (t->asize == 0)
+    return isdummy(t) ? LUA_TTEMPTY : LUA_TTHASH;
+  return isdummy(t) ? LUA_TTARRAY : LUA_TTMIXED;
+}
+
+lua_Unsigned luaH_wipetable (Table *t) {
+  unsigned int asize = t->asize;
+  unsigned int i = 0;
+  lua_Unsigned slots = asize;
+  for (; i < asize; i++)  /* array part */
+    *getArrTag(t, i) = LUA_VNIL;
+
+  if (!isdummy(t)) {  /* traverse hash part */
+    Node *n, *limit = gnode(t, cast_sizet(sizenode(t)));
+    for (n = gnode(t, 0); n < limit; n++)
+      setnilvalue(gval(n));
+    slots += cast(lua_Unsigned, sizenode(t));
+  }
+
+  /* luaC_barrierback_ not required: all added values are nil/not-collectible */
+  return slots;
+}
+
+lua_Unsigned luaH_clonetable (lua_State *L, const Table *from, Table *to) {
+  Table newt;  /* to keep the new hash part */
+  unsigned int asize = from->asize;
+  Value *newarray = NULL;
+  if (from == to)
+    return 0;
+
+  newt.flags = 0;
+  setnodevector(L, &newt, 0);  /* ensure no elements to hash part */
+  if (!isdummy(from)) {
+    unsigned int size = cast_uint(sizenode(from));
+    setnodevector(L, &newt, size);
+    lua_assert(newt.lsizenode == from->lsizenode);
+    memcpy(newt.node, from->node, size * sizeof(Node));
+    if (haslastfree(from))
+      getlastfree(&newt) = newt.node + (getlastfree(from) - from->node);
+  }
+
+  if (asize > 0) {
+    size_t asizeb = concretesize(asize);
+    newarray = cast(Value *, luaM_reallocvector(L, NULL, 0, asizeb, lu_byte));
+    if (l_unlikely(newarray == NULL)) {  /* allocation failed? */
+      freehash(L, &newt);  /* release new hash part */
+      luaM_error(L);  /* raise error */
+    }
+    newarray += asize;  /* shift pointer to the end of value segment */
+    memcpy(newarray - asize, from->array - asize, asizeb);
+  }
+
+  resizearray(L, to, to->asize, 0);
+  freehash(L, to);  /* delete previous hash part */
+  to->array = newarray;
+  to->asize = asize;
+  to->node = newt.node;
+  to->lsizenode = newt.lsizenode;
+  to->flags = cast_byte((to->flags & NOTBITDUMMY) | (newt.flags & BITDUMMY));
+  invalidateTMcache(to);  /* 'to' may be a metatable with cached absent metamethods */
+  if (isblack(obj2gco(to)))
+    luaC_barrierback_(L, obj2gco(to));
+  return cast(lua_Unsigned, asize) + allocsizenode(to);
+}
+
+/*
+** Shrink a table to its contents: the array part ends at its border
+** (entries after it move to the hash part), and the hash part is sized
+** for the entries it keeps, without deleted keys.
+*/
+lua_Unsigned luaH_compact (lua_State *L, Table *t) {
+  unsigned asize = t->asize;
+  unsigned newasize = asize;
+  unsigned nhsize = 0;
+  unsigned i;
+  lua_Unsigned slots = cast(lua_Unsigned, asize) + allocsizenode(t);
+  if (asize > 0) {
+    lua_Unsigned border = luaH_getn(L, t);
+    if (border < asize)
+      newasize = cast_uint(border);
+  }
+  for (i = newasize; i < asize; i++) {  /* entries leaving the array */
+    if (!tagisempty(*getArrTag(t, i)))
+      nhsize++;
+  }
+  for (i = 0; i < allocsizenode(t); i++) {  /* entries in the hash */
+    if (!isempty(gval(gnode(t, i))))
+      nhsize++;
+  }
+  if (newasize == asize && (nhsize == 0 ? 0u : twoto(luaO_ceillog2(nhsize))) == allocsizenode(t))
+    return slots;  /* already compact */
+  luaH_resize(L, t, newasize, nhsize);
+  return slots + newasize + nhsize;
+}
+#endif
+
+
+#if defined(GRIT_POWER_READONLY)
+void luaH_setreadonly (Table *t, int readonly) {
+  if (readonly)
+    setreadonly(t);
+  else
+    setnotreadonly(t);
+}
+#endif
 
 
 #if defined(LUA_DEBUG)

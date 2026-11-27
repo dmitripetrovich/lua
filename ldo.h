@@ -53,6 +53,14 @@
     p = restorestack(L, t__))  /* 'pos' part: restore 'p' */
 
 
+#if defined(GRIT_POWER_BUDGET)
+/* a finalizer is always called; its body is still budgeted */
+#define luaD_checkbudgetp(L,p)	{ if (l_unlikely(--G(L)->budget <= 0) && !(L->ci->callstatus & CIST_FIN)) { ptrdiff_t b__ = savestack(L, p); luaD_budget(L); p = restorestack(L, b__); } }
+#else
+#define luaD_checkbudgetp(L,p)	((void)0)
+#endif
+
+
 /*
 ** Maximum depth for nested C calls, syntactical nested non-terminals,
 ** and other features implemented through recursion in C. (Value must
@@ -75,6 +83,9 @@ LUAI_FUNC TStatus luaD_protectedparser (lua_State *L, ZIO *z,
 LUAI_FUNC void luaD_hook (lua_State *L, int event, int line,
                                         int fTransfer, int nTransfer);
 LUAI_FUNC void luaD_hookcall (lua_State *L, CallInfo *ci);
+#if defined(GRIT_POWER_BUDGET)
+LUAI_FUNC void luaD_budget (lua_State *L);
+#endif
 LUAI_FUNC int luaD_pretailcall (lua_State *L, CallInfo *ci, StkId func,
                                               int narg1, int delta);
 LUAI_FUNC CallInfo *luaD_precall (lua_State *L, StkId func, int nResults);

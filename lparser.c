@@ -54,6 +54,9 @@ typedef struct BlockCnt {
   lu_byte upval;  /* true if some variable in the block is an upvalue */
   lu_byte isloop;  /* 1 if 'block' is a loop; 2 if it has pending breaks */
   lu_byte insidetbc;  /* true if inside the scope of a to-be-closed var. */
+#if defined(GRIT_POWER_CONTINUE)
+  lu_byte hascont;
+#endif
 } BlockCnt;
 
 
@@ -166,6 +169,14 @@ static void codestring (expdesc *e, TString *s) {
 static void codename (LexState *ls, expdesc *e) {
   codestring(e, str_checkname(ls));
 }
+
+
+#if defined(GRIT_POWER_JOAAT)
+static void codehash (expdesc *e, TString *s) {
+  init_exp(e, VKINT, 0);
+  e->u.ival = luaO_HashString(getstr(s), tsslen(s), 0);
+}
+#endif
 
 
 /*
@@ -430,6 +441,10 @@ static int searchvar (FuncState *fs, TString *n, expdesc *var) {
       }
     }
     else if (eqstr(n, vd->vd.name)) {  /* found? */
+#if defined(GRIT_POWER_CONTINUE)
+      if (fs->untilref >= -1 && i > fs->untilref)
+        fs->untilref = i;
+#endif
       if (vd->vd.kind == RDKCTC)  /* compile-time constant? */
         init_exp(var, VCONST, fs->firstlocal + i);
       else {  /* local variable */
@@ -580,6 +595,10 @@ static void adjust_assign (LexState *ls, int nvars, int nexps, expdesc *e) {
 static l_noret jumpscopeerror (LexState *ls, Labeldesc *gt) {
   TString *tsname = getlocalvardesc(ls->fs, gt->nactvar)->vd.name;
   const char *varname = (tsname != NULL) ? getstr(tsname) : "*";
+#if defined(GRIT_POWER_CONTINUE)
+  if (eqstr(gt->name, ls->ctnl))
+    luaK_semerror(ls, "local '%s' used in the repeat..until condition is undefined because continue statement on line %d jumps over it", varname, gt->line);
+#endif
   luaK_semerror(ls,
      "<goto %s> at line %d jumps into the scope of '%s'",
       getstr(gt->name), gt->line, varname);  /* raise the error */
@@ -600,8 +619,13 @@ static void closegoto (LexState *ls, int g, Labeldesc *label, int bup) {
   Labellist *gl = &ls->dyd->gt;  /* list of gotos */
   Labeldesc *gt = &gl->arr[g];  /* goto to be resolved */
   lua_assert(eqstr(gt->name, label->name));
-  if (l_unlikely(gt->nactvar < label->nactvar))  /* enter some scope? */
+  if (l_unlikely(gt->nactvar < label->nactvar)) {  /* enter some scope? */
+#if defined(GRIT_POWER_CONTINUE)
+    if (eqstr(gt->name, ls->ctnl))
+      gt->nactvar = cast_short(label->nactvar - 1);
+#endif
     jumpscopeerror(ls, gt);
+  }
   if (gt->close ||
       (label->nactvar < gt->nactvar && bup)) {  /* needs close? */
     lu_byte stklevel = reglevel(fs, label->nactvar);
@@ -719,6 +743,9 @@ static void solvegotos (FuncState *fs, BlockCnt *bl) {
 
 static void enterblock (FuncState *fs, BlockCnt *bl, lu_byte isloop) {
   bl->isloop = isloop;
+#if defined(GRIT_POWER_CONTINUE)
+  bl->hascont = 0;
+#endif
   bl->nactvar = fs->nactvar;
   bl->firstlabel = fs->ls->dyd->label.n;
   bl->firstgoto = fs->ls->dyd->gt.n;
@@ -814,6 +841,12 @@ static void open_func (LexState *ls, FuncState *fs, BlockCnt *bl) {
   fs->ndebugvars = 0;
   fs->nactvar = 0;
   fs->needclose = 0;
+#if defined(GRIT_POWER_CONTINUE)
+  fs->untilref = -2;
+#endif
+#if defined(GRIT_POWER_IMPORT)
+  fs->nimports = 0;
+#endif
   fs->firstlocal = ls->dyd->actvar.n;
   fs->firstlabel = ls->dyd->label.n;
   fs->bl = NULL;
@@ -843,6 +876,9 @@ static void close_func (LexState *ls) {
   luaM_shrinkvector(L, f->p, f->sizep, fs->np, Proto *);
   luaM_shrinkvector(L, f->locvars, f->sizelocvars, fs->ndebugvars, LocVar);
   luaM_shrinkvector(L, f->upvalues, f->sizeupvalues, fs->nups, Upvaldesc);
+#if defined(GRIT_POWER_IMPORT)
+  luaM_shrinkvector(L, f->imports, f->sizeimports, fs->nimports, Import);
+#endif
   /* remove kcache table from scanner table ("weigh" its anchor) */
   sethvalue(L, &temp, fs->kcache);  /* key to be set to nil */
   luaH_set(L, ls->h, &temp, &G(L)->nilvalue);
@@ -867,6 +903,9 @@ static int block_follow (LexState *ls, int withuntil) {
   switch (ls->t.token) {
     case TK_ELSE: case TK_ELSEIF:
     case TK_END: case TK_EOS:
+#if defined(GRIT_POWER_SWITCH)
+    case TK_CASE:
+#endif
       return 1;
     case TK_UNTIL: return withuntil;
     default: return 0;
@@ -890,6 +929,17 @@ static void fieldsel (LexState *ls, expdesc *v) {
   /* fieldsel -> ['.' | ':'] NAME */
   FuncState *fs = ls->fs;
   expdesc key;
+#if defined(GRIT_POWER_IMPORT)
+  if (luaK_importable(fs, v)) {
+    luaX_next(ls);
+    codename(ls, &key);
+    if (luaK_importnext(fs, v, &key))
+      return;
+    luaK_exp2anyregup(fs, v);
+    luaK_indexed(fs, v, &key);
+    return;
+  }
+#endif
   luaK_exp2anyregup(fs, v);
   luaX_next(ls);  /* skip the dot or colon */
   codename(ls, &key);
@@ -942,13 +992,31 @@ static void recfield (LexState *ls, ConsControl *cc) {
   expdesc tab, key, val;
   if (ls->t.token == TK_NAME)
     codename(ls, &key);
+#if defined(GRIT_POWER_TABINIT)
+  else if (ls->t.token == '.') {
+    luaX_next(ls);
+    codename(ls, &key);
+  }
+#endif
   else  /* ls->t.token == '[' */
     yindex(ls, &key);
   cc->nh++;
-  checknext(ls, '=');
   tab = *cc->t;
+#if defined(GRIT_POWER_TABINIT)
+  if (ls->t.token == '=') {
+    luaX_next(ls);
+    luaK_indexed(fs, &tab, &key);
+    expr(ls, &val);
+  }
+  else {
+    luaK_indexed(fs, &tab, &key);
+    init_exp(&val, VTRUE, 0);
+  }
+#else
+  checknext(ls, '=');
   luaK_indexed(fs, &tab, &key);
   expr(ls, &val);
+#endif
   luaK_storevar(fs, &tab, &val);
   fs->freereg = reg;  /* free registers */
 }
@@ -999,6 +1067,9 @@ static void field (LexState *ls, ConsControl *cc) {
         recfield(ls, cc);
       break;
     }
+#if defined(GRIT_POWER_TABINIT)
+    case '.':
+#endif
     case '[': {
       recfield(ls, cc);
       break;
@@ -1064,18 +1135,122 @@ static void setvararg (FuncState *fs) {
 }
 
 
+#if defined(GRIT_POWER_DEFAULTS)
+#define MAXDEFAULTS 32  /* parameters with default values in one function */
+
+typedef struct Default {
+  int vidx;  /* the parameter */
+  int proto;  /* function computing its value; -1: 'value' is a constant; -2: a new table */
+  expdesc value;
+} Default;
+
+
+/*
+** Parse a parameter's default value. Constants and '{}' are kept to be
+** stored directly; any other expression becomes a nested function, so
+** it can use the parameters before it without touching the registers of
+** those still to come. The parameter itself is the last active variable.
+*/
+static void defaultvalue (LexState *ls, Default *d, int line) {
+  FuncState *fs = ls->fs;
+  FuncState new_fs;
+  BlockCnt bl;
+  expdesc e;
+  d->vidx = fs->nactvar - 1;
+  if (ls->t.token == '{' && luaX_lookahead(ls) == '}') {
+    luaX_next(ls);
+    luaX_next(ls);
+    d->proto = -2;
+    return;
+  }
+  new_fs.f = addprototype(ls);
+  new_fs.f->linedefined = line;
+  open_func(ls, &new_fs, &bl);
+  expr(ls, &e);
+  if (new_fs.pc == 0 && e.t == NO_JUMP && e.f == NO_JUMP && (e.k == VNIL || e.k == VTRUE || e.k == VFALSE || e.k == VKINT || e.k == VKFLT || e.k == VKSTR)) {
+    close_func(ls);
+    fs->f->p[--fs->np] = NULL;  /* a constant needs no function */
+    d->proto = -1;
+    d->value = e;
+    return;
+  }
+  luaK_ret(&new_fs, luaK_exp2anyreg(&new_fs, &e), 1);
+  new_fs.f->lastlinedefined = ls->linenumber;
+  close_func(ls);
+  d->proto = fs->np - 1;
+}
+
+
+/* code 'if p == nil then p = default end' for each parameter with a default */
+static void codedefaults (LexState *ls, Default *defaults, int n) {
+  FuncState *fs = ls->fs;
+  int i;
+  for (i = 0; i < n; i++) {
+    expdesc var, v;
+    int skip;
+    init_var(fs, &var, defaults[i].vidx);
+    skip = luaK_jumpifnotnil(fs, &var);
+    init_var(fs, &var, defaults[i].vidx);
+    if (defaults[i].proto == -1)
+      v = defaults[i].value;
+    else if (defaults[i].proto == -2) {
+      int pc = luaK_codevABCk(fs, OP_NEWTABLE, 0, 0, 0, 0);
+      luaK_code(fs, 0);  /* space for extra arg. */
+      init_exp(&v, VNONRELOC, fs->freereg);
+      luaK_reserveregs(fs, 1);
+      luaK_settablesize(fs, pc, v.u.info, 0, 0);
+    }
+    else {
+      init_exp(&v, VRELOC, luaK_codeABx(fs, OP_CLOSURE, 0, defaults[i].proto));
+      luaK_exp2nextreg(fs, &v);
+      luaK_codeABC(fs, OP_CALL, v.u.info, 1, 2);
+    }
+    luaK_storevar(fs, &var, &v);
+    luaK_patchtohere(fs, skip);
+  }
+}
+#endif
+
+
+#if defined(GRIT_POWER_LAMBDA)
+#define parlist(ls) parlist_ext((ls), ')')
+static void parlist_ext (LexState *ls, int endtoken) {
+#else
 static void parlist (LexState *ls) {
-  /* parlist -> [ {NAME ','} (NAME | '...') ] */
+#endif
+  /* parlist -> [ {NAME ['=' expr] ','} (NAME ['=' expr] | '...') ] */
   FuncState *fs = ls->fs;
   Proto *f = fs->f;
   int nparams = 0;
   int varargk = 0;
+#if defined(GRIT_POWER_DEFAULTS)
+  Default defaults[MAXDEFAULTS];
+  int ndefaults = 0;
+#if defined(GRIT_POWER_LAMBDA)
+  const int allowdefaults = (endtoken == ')');  /* in lambdas '|' would be ambiguous */
+#else
+  const int allowdefaults = 1;
+#endif
+#endif
+#if defined(GRIT_POWER_LAMBDA)
+  if (ls->t.token != endtoken) {
+#else
   if (ls->t.token != ')') {  /* is 'parlist' not empty? */
+#endif
     do {
       switch (ls->t.token) {
         case TK_NAME: {
           new_localvar(ls, str_checkname(ls));
           nparams++;
+#if defined(GRIT_POWER_DEFAULTS)
+          if (allowdefaults && testnext(ls, '=')) {
+            if (ndefaults == MAXDEFAULTS)
+              luaX_syntaxerror(ls, "too many parameters with default values");
+            adjustlocalvars(ls, nparams);  /* parameters so far are visible to the default */
+            nparams = 0;
+            defaultvalue(ls, &defaults[ndefaults++], ls->linenumber);
+          }
+#endif
           break;
         }
         case TK_DOTS: {
@@ -1099,6 +1274,9 @@ static void parlist (LexState *ls) {
   }
   /* reserve registers for parameters (plus vararg parameter, if present) */
   luaK_reserveregs(fs, fs->nactvar);
+#if defined(GRIT_POWER_DEFAULTS)
+  codedefaults(ls, defaults, ndefaults);
+#endif
 }
 
 
@@ -1124,6 +1302,53 @@ static void body (LexState *ls, expdesc *e, int ismethod, int line) {
 }
 
 
+#if defined(GRIT_POWER_LAMBDA)
+static void simplebody (LexState *ls, expdesc *e, int line) {
+  FuncState new_fs;
+  BlockCnt bl;
+  expdesc v;
+  new_fs.f = addprototype(ls);
+  new_fs.f->linedefined = line;
+  open_func(ls, &new_fs, &bl);
+  parlist_ext(ls, '|');
+  checknext(ls, '|');
+  expr(ls, &v);
+  if (hasmultret(v.k)) {
+    luaK_setmultret(&new_fs, &v);
+    if (v.k == VCALL && !new_fs.bl->insidetbc) {
+      SET_OPCODE(getinstruction(&new_fs, &v), OP_TAILCALL);
+      lua_assert(GETARG_A(getinstruction(&new_fs, &v)) == luaY_nvarstack(&new_fs));
+    }
+    luaK_ret(&new_fs, luaY_nvarstack(&new_fs), LUA_MULTRET);
+  }
+  else
+    luaK_ret(&new_fs, luaK_exp2anyreg(&new_fs, &v), 1);
+  new_fs.f->lastlinedefined = ls->lastline;
+  codeclosure(ls, e);
+  close_func(ls);
+}
+#endif
+
+
+#if defined(GRIT_POWER_DEFER)
+static void body_noparms (LexState *ls, expdesc *e, int line, int deferred) {
+  /* body -> chunk END */
+  FuncState new_fs;
+  BlockCnt bl;
+  new_fs.f = addprototype(ls);
+  new_fs.f->linedefined = line;
+  open_func(ls, &new_fs, &bl);
+  statlist(ls);
+  new_fs.f->lastlinedefined = ls->linenumber;
+  check_match(ls, TK_END, TK_FUNCTION, line);
+  codeclosure(ls, e);
+  if (deferred)  /* mark the closure's register as deferred */
+    luaK_codeABC(ls->fs->prev, OP_DEFER, e->u.info, 0, 0);
+  close_func(ls);
+}
+#endif
+
+
 static int explist (LexState *ls, expdesc *v) {
   /* explist -> expr { ',' expr } */
   int n = 1;  /* at least one expression */
@@ -1137,7 +1362,45 @@ static int explist (LexState *ls, expdesc *v) {
 }
 
 
-static void funcargs (LexState *ls, expdesc *f) {
+#if defined(GRIT_POWER_FASTCALL)
+static const struct {
+  const char *space;
+  const char *name;
+  int id;
+} fastnames[] = {
+  {"math", "abs", LUA_FASTABS}, {"math", "floor", LUA_FASTFLOOR}, {"math", "ceil", LUA_FASTCEIL},
+  {"math", "sqrt", LUA_FASTSQRT}, {"math", "min", LUA_FASTMIN}, {"math", "max", LUA_FASTMAX},
+  {"math", "sin", LUA_FASTSIN}, {"math", "cos", LUA_FASTCOS}, {"math", "clamp", LUA_FASTCLAMP},
+  {NULL, "type", LUA_FASTTYPE}, {NULL, "rawequal", LUA_FASTRAWEQUAL}, {NULL, "rawget", LUA_FASTRAWGET},
+  {"string", "len", LUA_FASTSTRLEN}, {"string", "byte", LUA_FASTSTRBYTE},
+  {NULL, "vec2", LUA_FASTVEC2}, {NULL, "vec3", LUA_FASTVEC3}, {NULL, "vec4", LUA_FASTVEC4},
+  {NULL, "length", LUA_FASTLENGTH}, {NULL, "distance", LUA_FASTDISTANCE}, {NULL, "dot", LUA_FASTDOT}
+};
+
+
+/*
+** A bare name matches any entry by its function name, so a local alias
+** ('local sqrt = math.sqrt') is fast too; the VM checks that the called
+** value really is the library function.
+*/
+static int fastid (TString *first, TString *second) {
+  size_t i;
+  if (first == NULL)
+    return -1;
+  for (i = 0; i < sizeof(fastnames) / sizeof(fastnames[0]); i++) {
+    if (second == NULL) {
+      if (strcmp(getstr(first), fastnames[i].name) == 0)
+        return fastnames[i].id;
+    }
+    else if (fastnames[i].space != NULL && strcmp(getstr(first), fastnames[i].space) == 0 && strcmp(getstr(second), fastnames[i].name) == 0)
+      return fastnames[i].id;
+  }
+  return -1;
+}
+#endif
+
+
+static void funcargs (LexState *ls, expdesc *f, int fast) {
   FuncState *fs = ls->fs;
   expdesc args;
   int base, nparams;
@@ -1164,6 +1427,13 @@ static void funcargs (LexState *ls, expdesc *f) {
       luaX_next(ls);  /* must use 'seminfo' before 'next' */
       break;
     }
+#if defined(GRIT_POWER_JOAAT)
+    case TK_HASH: {
+      codehash(&args, ls->t.seminfo.ts);
+      luaX_next(ls);  /* must use 'seminfo' before 'next' */
+      break;
+    }
+#endif
     default: {
       luaX_syntaxerror(ls, "function arguments expected");
       return;  /* to avoid warnings */
@@ -1178,6 +1448,12 @@ static void funcargs (LexState *ls, expdesc *f) {
       luaK_exp2nextreg(fs, &args);  /* close last argument */
     nparams = fs->freereg - (base+1);
   }
+#if defined(GRIT_POWER_FASTCALL)
+  if (fast >= 0 && nparams != LUA_MULTRET)
+    luaK_codeABC(fs, OP_FASTCALL, base, fast, 0);
+#else
+  UNUSED(fast);
+#endif
   init_exp(f, VCALL, luaK_codeABC(fs, OP_CALL, base, nparams+1, 2));
   luaK_fixline(fs, line);
   /* call removes function and arguments and leaves one result (unless
@@ -1217,14 +1493,44 @@ static void primaryexp (LexState *ls, expdesc *v) {
 }
 
 
-static void suffixedexp (LexState *ls, expdesc *v) {
+static int suffixedcondexp (LexState *ls, expdesc *v) {
   /* suffixedexp ->
        primaryexp { '.' NAME | '[' exp ']' | ':' NAME funcargs | funcargs } */
   FuncState *fs = ls->fs;
+#if defined(GRIT_POWER_SAFENAV)
+  int exits = NO_JUMP, exited = 0;
+#endif
+#if defined(GRIT_POWER_FASTCALL)
+  TString *first = (ls->t.token == TK_NAME) ? ls->t.seminfo.ts : NULL;
+  TString *second = NULL;
+  int path = (first != NULL) ? 1 : 0;
+#endif
   primaryexp(ls, v);
   for (;;) {
+#if defined(GRIT_POWER_SAFENAV)
+    if (testnext(ls, '?')) {
+      luaK_codeABCk(fs, OP_TESTSET, NO_REG, luaK_exp2anyreg(fs, v), 0, 0);
+      luaK_concat(fs, &exits, luaK_jump(fs));
+      exited = 1;
+    }
+    else {
+      exited = 0;
+    }
+#endif
+#if defined(GRIT_POWER_FASTCALL)
+    if (ls->t.token != '.' && ls->t.token != '(' && ls->t.token != TK_STRING && ls->t.token != '{')
+      path = 0;
+#endif
     switch (ls->t.token) {
       case '.': {  /* fieldsel */
+#if defined(GRIT_POWER_FASTCALL)
+        if (path == 1 && luaX_lookahead(ls) == TK_NAME) {
+          second = ls->lookahead.seminfo.ts;
+          path = 2;
+        }
+        else
+          path = 0;
+#endif
         fieldsel(ls, v);
         break;
       }
@@ -1240,18 +1546,130 @@ static void suffixedexp (LexState *ls, expdesc *v) {
         luaX_next(ls);
         codename(ls, &key);
         luaK_self(fs, v, &key);
-        funcargs(ls, v);
+        funcargs(ls, v, -1);
         break;
       }
+#if defined(GRIT_POWER_JOAAT)
+      case TK_HASH:
+#endif
       case '(': case TK_STRING: case '{' /*}*/: {  /* funcargs */
         luaK_exp2nextreg(fs, v);
-        funcargs(ls, v);
+#if defined(GRIT_POWER_FASTCALL)
+        funcargs(ls, v, (path != 0) ? fastid(first, (path == 2) ? second : NULL) : -1);
+        path = 0;
+#else
+        funcargs(ls, v, -1);
+#endif
         break;
       }
-      default: return;
+      default: {
+#if defined(GRIT_POWER_SAFENAV)
+        if (exited)
+          luaX_syntaxerror(ls, "expected suffixed expression after '?'");
+        return exits;
+#else
+        return NO_JUMP;
+#endif
+      }
     }
   }
 }
+
+
+static void suffixedexp (LexState *ls, expdesc *v) {
+  int exits = suffixedcondexp(ls, v);
+  if (exits != NO_JUMP) {
+    /* fixup the list of TESTSET instructions used */
+    FuncState *fs = ls->fs;
+    luaK_concat(fs, &v->f, exits);
+    luaK_exp2anyreg(fs, v);
+  }
+}
+
+
+#if defined(GRIT_POWER_IFEXPR)
+static int cond (LexState *ls);
+static void ifexpr (LexState *ls, expdesc *v) {
+  FuncState *fs = ls->fs;
+  int r = -1;
+  int escapelist = NO_JUMP;
+  do {
+    int condexit;
+    luaX_next(ls);
+    condexit = cond(ls);
+    checknext(ls, TK_THEN);
+    expr(ls, v);
+    if (r < 0) {
+      luaK_exp2nextreg(fs, v);
+      r = v->u.info;
+    }
+    else
+      luaK_exp2reg(fs, v, r);
+    luaK_concat(fs, &escapelist, luaK_jump(fs));
+    luaK_patchtohere(fs, condexit);
+  } while (ls->t.token == TK_ELSEIF);
+  checknext(ls, TK_ELSE);
+  expr(ls, v);
+  luaK_exp2reg(fs, v, r);
+  luaK_patchtohere(fs, escapelist);
+}
+#endif
+
+
+#if defined(GRIT_POWER_INTERP)
+/*
+** Code one interpolated expression into the next free register, followed
+** by OP_TOSTRING unless it is a string constant. OP_TOSTRING converts any
+** value as 'tostring' does, without depending on any global.
+*/
+static void interpvalue (LexState *ls, int line) {
+  FuncState *fs = ls->fs;
+  expdesc arg;
+  int isstring;
+  expr(ls, &arg);
+  isstring = (arg.k == VKSTR);
+  luaK_exp2nextreg(fs, &arg);
+  if (!isstring) {  /* convert it in place, as 'tostring' */
+    luaK_codeABC(fs, OP_TOSTRING, arg.u.info, 0, 0);
+    luaK_fixline(fs, line);
+  }
+}
+
+
+/*
+** interpstring -> INTERPBEGIN expr { INTERPMID expr } INTERPEND
+** The text pieces and converted expressions go to consecutive registers
+** and are joined by one OP_CONCAT.
+*/
+static void interpstring (LexState *ls, expdesc *v) {
+  FuncState *fs = ls->fs;
+  int line = ls->linenumber;
+  int base = fs->freereg;
+  int n = 0;
+  for (;;) {
+    TString *text = ls->t.seminfo.ts;
+    int token = ls->t.token;
+    if (tsslen(text) > 0) {
+      expdesc e;
+      codestring(&e, text);
+      luaK_exp2nextreg(fs, &e);
+      n++;
+    }
+    luaX_next(ls);
+    if (token == TK_INTERPEND) break;
+    if (ls->t.token == TK_INTERPMID || ls->t.token == TK_INTERPEND) luaX_syntaxerror(ls, "empty expression in string interpolation");
+    interpvalue(ls, line);
+    n++;
+    if (ls->t.token != TK_INTERPMID && ls->t.token != TK_INTERPEND) error_expected(ls, '}');
+  }
+  if (n > 1) {
+    luaK_codeABC(fs, OP_CONCAT, base, n, 0);
+    luaK_fixline(fs, line);
+    fs->freereg = cast_byte(base + 1);
+  }
+  init_exp(v, VNONRELOC, base);
+}
+#endif
 
 
 static void simpleexp (LexState *ls, expdesc *v) {
@@ -1300,6 +1718,25 @@ static void simpleexp (LexState *ls, expdesc *v) {
       body(ls, v, 0, ls->linenumber);
       return;
     }
+#if defined(GRIT_POWER_LAMBDA)
+    case '|': {
+      luaX_next(ls);
+      simplebody(ls, v, ls->linenumber);
+      return;
+    }
+#endif
+#if defined(GRIT_POWER_JOAAT)
+    case TK_HASH: {
+      codehash(v, ls->t.seminfo.ts);
+      break;
+    }
+#endif
+#if defined(GRIT_POWER_INTERP)
+    case TK_INTERPBEGIN: {
+      interpstring(ls, v);
+      return;
+    }
+#endif
     default: {
       suffixedexp(ls, v);
       return;
@@ -1343,6 +1780,9 @@ static BinOpr getbinopr (int op) {
     case TK_GE: return OPR_GE;
     case TK_AND: return OPR_AND;
     case TK_OR: return OPR_OR;
+#if defined(GRIT_POWER_COALESCE)
+    case TK_COALESCE: return OPR_COALESCE;
+#endif
     default: return OPR_NOBINOPR;
   }
 }
@@ -1365,6 +1805,9 @@ static const struct {
    {3, 3}, {3, 3}, {3, 3},   /* ==, <, <= */
    {3, 3}, {3, 3}, {3, 3},   /* ~=, >, >= */
    {2, 2}, {1, 1}            /* and, or */
+#if defined(GRIT_POWER_COALESCE)
+   , {1, 1}                  /* nil-coalescing */
+#endif
 };
 
 #define UNARY_PRIORITY	12  /* priority for unary operators */
@@ -1385,6 +1828,9 @@ static BinOpr subexpr (LexState *ls, expdesc *v, int limit) {
     subexpr(ls, v, UNARY_PRIORITY);
     luaK_prefix(ls->fs, uop, v, line);
   }
+#if defined(GRIT_POWER_IFEXPR)
+  else if (ls->t.token == TK_IF) ifexpr(ls, v);
+#endif
   else simpleexp(ls, v);
   /* expand while operators have priorities higher than 'limit' */
   op = getbinopr(ls->t.token);
@@ -1483,6 +1929,89 @@ static void check_conflict (LexState *ls, struct LHS_assign *lh, expdesc *v) {
 }
 
 
+#if defined(GRIT_POWER_INTABLE) || defined(GRIT_POWER_COMPOUND) || defined(GRIT_POWER_COALESCE)
+static void getindexnofree (FuncState *fs, expdesc *v) {
+  /* get the value from a table without freeing the table/key registers */
+  lu_byte freereg = fs->freereg;
+  lua_assert(vkisindexed(v->k));
+  luaK_dischargevars(fs, v);
+  fs->freereg = freereg;
+}
+#endif
+
+
+#if defined(GRIT_POWER_INTABLE)
+/* Set the dst reg for a VRELOC op */
+static void setrelocreg (FuncState *fs, expdesc *e, int outreg) {
+  Instruction *pc = &getinstruction(fs, e);
+  lua_assert(e->k == VRELOC);
+  SETARG_A(*pc, outreg);  /* instruction will put result in 'reg' */
+  e->k = VVOID;
+}
+
+
+/* Get the name/index of an expression */
+static void getassignkey (LexState *ls, FuncState *fs, expdesc *v, expdesc *key) {
+  switch (v->k) {
+    case VLOCAL: case VVARGVAR:
+      codestring(key, getlocalvardesc(fs, v->u.var.vidx)->vd.name);
+      break;
+    case VUPVAL:
+      codestring(key, fs->f->upvalues[v->u.info].name);
+      break;
+    case VINDEXSTR:
+    case VINDEXUP:
+      codestring(key, tsvalue(&fs->f->k[v->u.ind.idx]));
+      break;
+    case VINDEXED:
+      if (v->u.ind.keystr >= 0) {
+        codestring(key, tsvalue(&fs->f->k[v->u.ind.keystr]));
+        break;
+      }
+      luaX_syntaxerror(ls, "unexpected assignment key");
+      break;
+    case VINDEXI:
+      init_exp(key, VKINT, 0);
+      key->u.ival = v->u.ind.idx;
+      break;
+    default:
+      luaX_syntaxerror(ls, "unexpected assignment key");
+  }
+}
+
+
+static void intableunpack (LexState *ls, FuncState *fs, struct LHS_assign *lh, int outreg, lu_byte base, expdesc *t, expdesc *e) {
+  expdesc key;
+  if (lh->prev) {
+    intableunpack(ls, fs, lh->prev, outreg - 1, base, t, e);
+    getindexnofree(fs, e);
+    setrelocreg(fs, e, outreg);
+    fs->freereg = base;  /* free the key register 'luaK_indexed' may have used */
+  }
+  getassignkey(ls, fs, &lh->v, &key);
+  *e = *t;
+  luaK_indexed(fs, e, &key);
+}
+
+
+/*
+** Parse an expression, and then index it using the names of the variables being assigned.
+** The results are all pushed onto the stack, apart from the last, which is stored in `e'.
+*/
+static void intable (LexState *ls, struct LHS_assign *lh, int nvars, expdesc *e) {
+  FuncState *fs = ls->fs;
+  expdesc t;
+  int outreg;
+  luaX_next(ls);  /* skip 'in' */
+  luaK_reserveregs(fs, nvars - 1);
+  outreg = fs->freereg - 1;
+  suffixedexp(ls, &t);
+  luaK_exp2anyregup(fs, &t);
+  intableunpack(ls, fs, lh, outreg, fs->freereg, &t, e);
+}
+#endif
+
+
 /* Create code to store the "top" register in 'var' */
 static void storevartop (FuncState *fs, expdesc *var) {
   expdesc e;
@@ -1506,12 +2035,23 @@ static void restassign (LexState *ls, struct LHS_assign *lh, int nvars) {
     struct LHS_assign nv;
     nv.prev = lh;
     suffixedexp(ls, &nv.v);
+#if defined(GRIT_POWER_IMPORT)
+    if (nv.v.k == VIMPORT)
+      luaK_importvar(ls->fs, &nv.v);
+#endif
     if (!vkisindexed(nv.v.k))
       check_conflict(ls, lh, &nv.v);
     enterlevel(ls);  /* control recursion depth */
     restassign(ls, &nv, nvars+1);
     leavelevel(ls);
   }
+#if defined(GRIT_POWER_INTABLE)
+  else if (ls->t.token == TK_IN) {
+    intable(ls, lh, nvars, &e);
+    luaK_storevar(ls->fs, &lh->v, &e);
+    return;  /* avoid default */
+  }
+#endif
   else {  /* restassign -> '=' explist */
     int nexps;
     checknext(ls, '=');
@@ -1561,6 +2101,46 @@ static void breakstat (LexState *ls, int line) {
 }
 
 
+#if defined(GRIT_POWER_CONTINUE)
+static int continuefollows (int t) {
+  switch (t) {
+    case '=': case ',': case '.': case '[': case ':':
+    case '(': case '{': case TK_STRING: case TK_IN:
+#if defined(GRIT_POWER_JOAAT)
+    case TK_HASH:
+#endif
+#if defined(GRIT_POWER_SAFENAV)
+    case '?':
+#endif
+#if defined(GRIT_POWER_COALESCE)
+    case TK_COALESCEEQ:
+#endif
+      return 0;
+    default:
+#if defined(GRIT_POWER_COMPOUND)
+      if (opeqexpr(t))
+        return 0;
+#endif
+      return 1;
+  }
+}
+
+
+static void continuestat (LexState *ls, int line) {
+  BlockCnt *bl;
+  for (bl = ls->fs->bl; bl != NULL; bl = bl->previous) {
+    if (bl->isloop)
+      goto ok;
+  }
+  luaX_syntaxerror(ls, "continue outside loop");
+ ok:
+  bl->hascont = 1;
+  luaX_next(ls);
+  newgotoentry(ls, ls->ctnl, line);
+}
+#endif
+
+
 /*
 ** Check whether there is already a label with the given 'name' at
 ** current function.
@@ -1595,6 +2175,10 @@ static void whilestat (LexState *ls, int line) {
   enterblock(fs, &bl, 1);
   checknext(ls, TK_DO);
   block(ls);
+#if defined(GRIT_POWER_CONTINUE)
+  if (bl.hascont)
+    newlabelentry(ls, &ls->dyd->label, ls->ctnl, 0, whileinit);
+#endif
   luaK_jumpto(fs, whileinit);
   check_match(ls, TK_END, TK_WHILE, line);
   leaveblock(fs);
@@ -1613,6 +2197,17 @@ static void repeatstat (LexState *ls, int line) {
   luaX_next(ls);  /* skip REPEAT */
   statlist(ls);
   check_match(ls, TK_UNTIL, TK_REPEAT, line);
+#if defined(GRIT_POWER_CONTINUE)
+  if (bl1.hascont) {
+    int label = newlabelentry(ls, &ls->dyd->label, ls->ctnl, 0, luaK_getlabel(fs));
+    int saved = fs->untilref;
+    fs->untilref = -1;
+    condexit = cond(ls);
+    ls->dyd->label.arr[label].nactvar = cast_short((fs->untilref + 1 > bl2.nactvar) ? fs->untilref + 1 : bl2.nactvar);
+    fs->untilref = saved;
+  }
+  else
+#endif
   condexit = cond(ls);  /* read condition (inside scope block) */
   if (bl2.upval) {  /* upvalues? */
     int exit = luaK_jump(fs);  /* normal exit must jump over fix */
@@ -1674,6 +2269,10 @@ static void forbody (LexState *ls, int base, int line, int nvars, int isgen) {
   luaK_reserveregs(fs, nvars);
   block(ls);
   leaveblock(fs);  /* end of scope for declared variables */
+#if defined(GRIT_POWER_CONTINUE)
+  if (fs->bl->hascont)
+    newlabelentry(ls, &ls->dyd->label, ls->ctnl, 0, luaK_getlabel(fs));
+#endif
   fixforjump(fs, prep, luaK_getlabel(fs), 0);
   if (isgen) {  /* generic for? */
     luaK_codeABC(fs, OP_TFORCALL, base, 0, nvars);
@@ -1767,6 +2366,65 @@ static void test_then_block (LexState *ls, int *escapelist) {
 }
 
 
+#if defined(GRIT_POWER_SWITCH)
+static void casevalue (LexState *ls, int reg, expdesc *cond) {
+  /* cond := (switch value) == expr */
+  int line = ls->linenumber;
+  expdesc v;
+  init_exp(cond, VNONRELOC, reg);
+  luaK_infix(ls->fs, OPR_EQ, cond);
+  expr(ls, &v);
+  luaK_posfix(ls->fs, OPR_EQ, cond, &v, line);
+}
+
+
+static void caseblock (LexState *ls, int reg, int *escapelist) {
+  /* caseblock -> CASE expr {',' expr} THEN block */
+  FuncState *fs = ls->fs;
+  expdesc cond;
+  luaX_next(ls);  /* skip CASE */
+  casevalue(ls, reg, &cond);
+  while (testnext(ls, ',')) {
+    int line = ls->linenumber;
+    expdesc other;
+    luaK_infix(fs, OPR_OR, &cond);
+    casevalue(ls, reg, &other);
+    luaK_posfix(fs, OPR_OR, &cond, &other, line);
+  }
+  checknext(ls, TK_THEN);
+  luaK_goiftrue(fs, &cond);  /* skip the block when no value matches */
+  block(ls);
+  if (ls->t.token == TK_CASE || ls->t.token == TK_ELSE)  /* more to skip? */
+    luaK_concat(fs, escapelist, luaK_jump(fs));
+  luaK_patchtohere(fs, cond.f);
+}
+
+
+static void switchstat (LexState *ls, int line) {
+  /* switchstat -> SWITCH expr {caseblock} [ELSE block] END */
+  FuncState *fs = ls->fs;
+  BlockCnt bl;
+  expdesc e;
+  int escapelist = NO_JUMP;
+  int reg;
+  luaX_next(ls);  /* skip SWITCH */
+  enterblock(fs, &bl, 0);
+  new_localvarliteral(ls, "(switch)");  /* the value, evaluated once */
+  expr(ls, &e);
+  luaK_exp2nextreg(fs, &e);
+  reg = e.u.info;
+  adjustlocalvars(ls, 1);
+  while (ls->t.token == TK_CASE)
+    caseblock(ls, reg, &escapelist);
+  if (testnext(ls, TK_ELSE))
+    block(ls);
+  check_match(ls, TK_END, TK_SWITCH, line);
+  luaK_patchtohere(fs, escapelist);
+  leaveblock(fs);
+}
+#endif
+
+
 static void ifstat (LexState *ls, int line) {
   /* ifstat -> IF cond THEN block {ELSEIF cond THEN block} [ELSE block] END */
   FuncState *fs = ls->fs;
@@ -1781,12 +2439,32 @@ static void ifstat (LexState *ls, int line) {
 }
 
 
+#if defined(GRIT_POWER_DEFER)
+static void localfunc (LexState *ls, int deferred) {
+#else
 static void localfunc (LexState *ls) {
+#endif
   expdesc b;
   FuncState *fs = ls->fs;
   int fvar = fs->nactvar;  /* function's variable index */
+#if defined(GRIT_POWER_DEFER)
+  if (deferred) {
+    static const char funcname[] = "(deferred function)";
+    new_localvar(ls, luaX_newstring(ls, funcname, sizeof(funcname) - 1));
+    marktobeclosed(fs);  /* in the scope of a defer closure variable */
+  }
+  else {
+    new_localvar(ls, str_checkname(ls));  /* new local variable */
+  }
+#else
   new_localvar(ls, str_checkname(ls));  /* new local variable */
+#endif
   adjustlocalvars(ls, 1);  /* enter its scope */
+#if defined(GRIT_POWER_DEFER)
+  if (deferred)
+    body_noparms(ls, &b, ls->linenumber, deferred);
+  else
+#endif
   body(ls, &b, 0, ls->linenumber);  /* function created in next register */
   /* debug information will only see the variable after this point! */
   localdebuginfo(fs, fvar)->startpc = fs->pc;
@@ -1819,7 +2497,7 @@ static void checktoclose (FuncState *fs, int level) {
 
 
 static void localstat (LexState *ls) {
-  /* stat -> LOCAL NAME attrib { ',' NAME attrib } ['=' explist] */
+  /* stat -> LOCAL NAME ATTRIB {',' NAME ATTRIB} [IN primaryexp | '=' explist] */
   FuncState *fs = ls->fs;
   int toclose = -1;  /* index of to-be-closed variable (if any) */
   Vardesc *var;  /* last variable */
@@ -1840,6 +2518,37 @@ static void localstat (LexState *ls) {
     }
     nvars++;
   } while (testnext(ls, ','));
+#if defined(GRIT_POWER_INTABLE)
+  if (testnext(ls, TK_IN)) {
+    int vars = fs->nactvar;
+    int fromvar = -1;  /* hidden "(in)" variable, if the table needs one */
+    int treg;
+    luaK_reserveregs(fs, nvars);
+    suffixedexp(ls, &e);
+    adjustlocalvars(ls, nvars);
+    if (e.k == VLOCAL)  /* already a local: index it in its own register */
+      treg = e.u.var.ridx;
+    else {  /* a hidden local, so that indexing never frees its register */
+      new_localvarliteral(ls, "(in)");
+      luaK_exp2nextreg(fs, &e);
+      fromvar = fs->nactvar;
+      adjustlocalvars(ls, 1);
+      treg = fs->freereg - 1;
+    }
+    for (nexps = 0; nexps < nvars; nexps++) {
+      expdesc v, key;
+      init_exp(&e, VNONRELOC, treg);
+      codestring(&key, getlocalvardesc(fs, vars + nexps)->vd.name);
+      luaK_indexed(fs, &e, &key);
+      init_var(fs, &v, vars + nexps);
+      luaK_storevar(fs, &v, &e);
+    }
+    if (fromvar >= 0)
+      removevars(fs, fromvar);
+    checktoclose(fs, toclose);
+    return;
+  }
+#endif
   if (testnext(ls, '='))  /* initialization? */
     nexps = explist(ls, &e);
   else {
@@ -1992,6 +2701,10 @@ static void funcstat (LexState *ls, int line) {
   expdesc v, b;
   luaX_next(ls);  /* skip FUNCTION */
   ismethod = funcname(ls, &v);
+#if defined(GRIT_POWER_IMPORT)
+  if (v.k == VIMPORT)
+    luaK_importvar(ls->fs, &v);
+#endif
   check_readonly(ls, &v);
   body(ls, &b, ismethod, line);
   luaK_storevar(ls->fs, &v, &b);
@@ -1999,21 +2712,99 @@ static void funcstat (LexState *ls, int line) {
 }
 
 
+#if defined(GRIT_POWER_COMPOUND)
+static BinOpr getcompoundopr (int op) {
+  switch (op) {
+    case TK_PLUSEQ: return OPR_ADD;
+    case TK_MINUSEQ: return OPR_SUB;
+    case TK_MULTEQ: return OPR_MUL;
+    case TK_DIVEQ: return OPR_DIV;
+    case TK_SHLEQ: return OPR_SHL;
+    case TK_SHREQ: return OPR_SHR;
+    case TK_BANDEQ: return OPR_BAND;
+    case TK_BOREQ: return OPR_BOR;
+    case TK_POWEQ: return OPR_POW;
+    default: return OPR_NOBINOPR;
+  }
+}
+
+
+static void compound_assignment (LexState *ls, expdesc *v) {
+  /* restassign -> opeq expr */
+  BinOpr op = getcompoundopr(ls->t.token);
+  FuncState *fs = ls->fs;
+  int line = ls->linenumber;
+  expdesc lhs, rhs;
+  luaX_next(ls);
+  check_condition(ls, vkisvar(v->k), "syntax error");
+  check_readonly(ls, v);
+  lhs = *v;
+  if (vkisindexed(lhs.k)) {
+    getindexnofree(fs, &lhs);
+  }
+  luaK_infix(fs, op, &lhs);
+  expr(ls, &rhs);
+  luaK_posfix(fs, op, &lhs, &rhs, line);
+  luaK_storevar(fs, v, &lhs);
+}
+#endif
+
+
+#if defined(GRIT_POWER_COALESCE)
+static void coalesce_assignment (LexState *ls, expdesc *v) {
+  /* restassign -> coalescing assignment expr: assigns only when the variable is nil */
+  FuncState *fs = ls->fs;
+  expdesc current, rhs;
+  int skip;
+  luaX_next(ls);
+  check_condition(ls, vkisvar(v->k), "syntax error");
+  check_readonly(ls, v);
+  current = *v;
+  if (vkisindexed(current.k))
+    getindexnofree(fs, &current);
+  skip = luaK_jumpifnotnil(fs, &current);
+  expr(ls, &rhs);
+  luaK_storevar(fs, v, &rhs);
+  luaK_patchtohere(fs, skip);
+}
+#endif
+
+
 static void exprstat (LexState *ls) {
   /* stat -> func | assignment */
   FuncState *fs = ls->fs;
   struct LHS_assign v;
-  suffixedexp(ls, &v.v);
-  if (ls->t.token == '=' || ls->t.token == ',') { /* stat -> assignment ? */
+  int exits = suffixedcondexp(ls, &v.v);
+#if defined(GRIT_POWER_IMPORT)
+  if (v.v.k == VIMPORT)
+    luaK_importvar(fs, &v.v);
+#endif
+  if (ls->t.token == '=' || ls->t.token == ','
+#if defined(GRIT_POWER_INTABLE)
+      || ls->t.token == TK_IN
+#endif
+     ) { /* stat -> assignment ? */
     v.prev = NULL;
     restassign(ls, &v, 1);
   }
+#if defined(GRIT_POWER_COMPOUND)
+  else if (opeqexpr(ls->t.token)) {
+    compound_assignment(ls, &v.v);
+  }
+#endif
+#if defined(GRIT_POWER_COALESCE)
+  else if (ls->t.token == TK_COALESCEEQ) {
+    coalesce_assignment(ls, &v.v);
+  }
+#endif
   else {  /* stat -> func */
     Instruction *inst;
     check_condition(ls, v.v.k == VCALL, "syntax error");
     inst = &getinstruction(fs, &v.v);
     SETARG_C(*inst, 1);  /* call statement uses no results */
   }
+  if (exits != NO_JUMP)
+    luaK_patchtohere(fs, exits);
 }
 
 
@@ -2071,6 +2862,12 @@ static void statement (LexState *ls) {
       check_match(ls, TK_END, TK_DO, line);
       break;
     }
+#if defined(GRIT_POWER_SWITCH)
+    case TK_SWITCH: {  /* stat -> switchstat */
+      switchstat(ls, line);
+      break;
+    }
+#endif
     case TK_FOR: {  /* stat -> forstat */
       forstat(ls, line);
       break;
@@ -2086,11 +2883,22 @@ static void statement (LexState *ls) {
     case TK_LOCAL: {  /* stat -> localstat */
       luaX_next(ls);  /* skip LOCAL */
       if (testnext(ls, TK_FUNCTION))  /* local function? */
+#if defined(GRIT_POWER_DEFER)
+        localfunc(ls, 0);
+#else
         localfunc(ls);
+#endif
       else
         localstat(ls);
       break;
     }
+#if defined(GRIT_POWER_DEFER)
+    case TK_DEFER: {  /* stat -> deferstat */
+      luaX_next(ls);  /* skip DEFER */
+      localfunc(ls, 1);
+      break;
+    }
+#endif
     case TK_GLOBAL: {  /* stat -> globalstatfunc */
       globalstatfunc(ls, line);
       break;
@@ -2114,8 +2922,9 @@ static void statement (LexState *ls) {
       gotostat(ls, line);
       break;
     }
-#if LUA_COMPAT_GLOBAL
+#if LUA_COMPAT_GLOBAL || defined(GRIT_POWER_CONTINUE)
     case TK_NAME: {
+#if LUA_COMPAT_GLOBAL
       /* compatibility code to parse global keyword when "global"
          is not reserved */
       if (ls->t.seminfo.ts == ls->glbn) {  /* current = "global"? */
@@ -2127,6 +2936,13 @@ static void statement (LexState *ls) {
           break;
         }
       }  /* else... */
+#endif
+#if defined(GRIT_POWER_CONTINUE)
+      if (ls->t.seminfo.ts == ls->ctnn && continuefollows(luaX_lookahead(ls))) {
+        continuestat(ls, line);
+        break;
+      }
+#endif
     }
 #endif
     /* FALLTHROUGH */
@@ -2145,6 +2961,20 @@ static void statement (LexState *ls) {
 
 /* }====================================================================== */
 
+
+#if defined(LUA_NO_PARSER)
+LClosure *luaY_parser (lua_State *L, ZIO *z, Table *anchor, Mbuffer *buff, Dyndata *dyd, const char *name, int firstchar) {
+  UNUSED(z);
+  UNUSED(anchor);
+  UNUSED(buff);
+  UNUSED(dyd);
+  UNUSED(name);
+  UNUSED(firstchar);
+  lua_pushliteral(L, "parsing module not loaded; compiled code only");
+  lua_error(L);
+  return NULL;
+}
+#else
 
 /*
 ** compiles the main function, which is a regular vararg function with an
@@ -2191,3 +3021,4 @@ LClosure *luaY_parser (lua_State *L, ZIO *z, Table *anchor, Mbuffer *buff,
   return cl;
 }
 
+#endif

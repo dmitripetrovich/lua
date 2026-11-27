@@ -28,6 +28,7 @@
 #include "lstate.h"
 #include "lstring.h"
 #include "lvm.h"
+#include "lglmaux.h"
 
 
 /*
@@ -429,12 +430,14 @@ static int tostringbuffFloat (lua_Number n, char *buff) {
   /* first conversion */
   int len = l_sprintf(buff, LUA_N2SBUFFSZ, LUA_NUMBER_FMT,
                             (LUAI_UACNUMBER)n);
+#if !defined(GRIT_COMPAT_NUMFMT)
   lua_Number check = lua_str2number(buff, NULL);  /* read it back */
   if (check != n) {  /* not enough precision? */
     /* convert again with more precision */
     len = l_sprintf(buff, LUA_N2SBUFFSZ, LUA_NUMBER_FMT_N,
                           (LUAI_UACNUMBER)n);
   }
+#endif
   /* looks like an integer? */
   if (buff[strspn(buff, "-0123456789")] == '\0') {
     buff[len++] = lua_getlocaledecpoint();
@@ -444,6 +447,45 @@ static int tostringbuffFloat (lua_Number n, char *buff) {
 }
 
 
+#if defined(LUA_EXT_ITOA)
+/*
+** Write integer 'x' in decimal to 'buff', with a final zero, and return
+** its length. The digits are built backwards in 'tmp', two at a time.
+*/
+static int tostringbuffInt (lua_Integer x, char *buff) {
+  static const char digits[] = "0001020304050607080910111213141516171819"
+                               "2021222324252627282930313233343536373839"
+                               "4041424344454647484950515253545556575859"
+                               "6061626364656667686970717273747576777879"
+                               "8081828384858687888990919293949596979899";
+  char tmp[24];  /* 20 digits and a sign at most */
+  char *end = tmp + sizeof(tmp);
+  char *front = end;
+  lua_Unsigned u = l_castS2U(x);
+  int len;
+  if (x < 0)
+    u = 0u - u;  /* magnitude, also for LUA_MININTEGER */
+  while (u >= 100) {
+    front -= 2;
+    memcpy(front, &digits[2 * (u % 100)], 2);
+    u /= 100;
+  }
+  if (u < 10)
+    *--front = cast_char('0' + u);
+  else {
+    front -= 2;
+    memcpy(front, &digits[2 * u], 2);
+  }
+  if (x < 0)
+    *--front = '-';
+  len = cast_int(end - front);
+  memcpy(buff, front, cast_sizet(len));
+  buff[len] = '\0';
+  return len;
+}
+#endif
+
+
 /*
 ** Convert a number object to a string, adding it to a buffer.
 */
@@ -451,7 +493,11 @@ unsigned luaO_tostringbuff (const TValue *obj, char *buff) {
   int len;
   lua_assert(ttisnumber(obj));
   if (ttisinteger(obj))
+#if defined(LUA_EXT_ITOA)
+    len = tostringbuffInt(ivalue(obj), buff);
+#else
     len = lua_integer2str(buff, LUA_N2SBUFFSZ, ivalue(obj));
+#endif
   else
     len = tostringbuffFloat(fltvalue(obj), buff);
   lua_assert(len < LUA_N2SBUFFSZ);
@@ -463,10 +509,41 @@ unsigned luaO_tostringbuff (const TValue *obj, char *buff) {
 ** Convert a number object to a Lua string, replacing the value at 'obj'
 */
 void luaO_tostring (lua_State *L, TValue *obj) {
-  char buff[LUA_N2SBUFFSZ];
-  unsigned len = luaO_tostringbuff(obj, buff);
+  char buff[LUAGLM_MAXNUMBER2STR];
+  unsigned len = ttisvector(obj) ? cast_uint(lglm_tostr(obj, buff, sizeof(buff))) : luaO_tostringbuff(obj, buff);
   setsvalue(L, obj, luaS_newlstr(L, buff, len));
 }
+
+
+/*
+** Table for accessing vectors:
+**   x, y, z, w
+**   X, Y, Z, W
+**   r, g, b, a
+**   R, G, B, A
+** Most compilers will compile the equivalent switch statement to a LUT. If
+** RGBA support is dropped, then a LUT will not be needed.
+*/
+#define FF 0xFF
+LUAI_DDEF const lu_byte luaO_vecindex[UCHAR_MAX + 1] = {
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF,   /* 0 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF,  /* 16 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF,  /* 32 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF,  /* 48 */
+  FF,  3,  2, FF, FF, FF, FF,  1, FF, FF, FF, FF, FF, FF, FF, FF,  /* 64 */
+  FF, FF,  0, FF, FF, FF, FF,  3,  0,  1,  2, FF, FF, FF, FF, FF,  /* 80 */
+  FF,  3,  2, FF, FF, FF, FF,  1, FF, FF, FF, FF, FF, FF, FF, FF,  /* 96 */
+  FF, FF,  0, FF, FF, FF, FF,  3,  0,  1,  2, FF, FF, FF, FF, FF, /* 112 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, /* 128 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, /* 144 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, /* 160 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, /* 176 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, /* 192 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, /* 208 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, /* 224 */
+  FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF  /* 240 */
+};
+#undef FF
 
 
 
@@ -560,11 +637,8 @@ static void addstr2buff (BuffFS *buff, const char *str, size_t slen) {
     }
     else {
       size_t newsize = buff->buffsize + slen;  /* limited to MAX_SIZE/2 */
-      char *newb =
-        (buff->b == buff->space)  /* still using static space? */
-        ? luaM_reallocvector(buff->L, NULL, 0, newsize, char)
-        : luaM_reallocvector(buff->L, buff->b, buff->buffsize, newsize,
-                                                               char);
+      /* still using static space? */
+      char *newb = (buff->b == buff->space) ? luaM_reallocvector(buff->L, NULL, 0, newsize, char) : luaM_reallocvector(buff->L, buff->b, buff->buffsize, newsize, char);
       if (newb == NULL) {  /* allocation error? */
         buff->err = 1;  /* signal a memory error */
         return;
@@ -631,10 +705,15 @@ const char *luaO_pushvfstring (lua_State *L, const char *fmt, va_list argp) {
         break;
       }
       case 'p': {  /* a pointer */
+#if defined(LUA_SANDBOX)
+        cast_void(va_arg(argp, void *));
+        addstr2buff(&buff, "<pointer>", 9);
+#else
         char bf[LUA_N2SBUFFSZ];  /* enough space for '%p' */
         void *p = va_arg(argp, void *);
         int len = lua_pointer2str(bf, LUA_N2SBUFFSZ, p);
         addstr2buff(&buff, bf, cast_uint(len));
+#endif
         break;
       }
       case 'U': {  /* an 'unsigned long' as a UTF-8 sequence */

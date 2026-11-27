@@ -259,6 +259,20 @@ TString *luaS_newlstr (lua_State *L, const char *str, size_t l) {
   }
 }
 
+#if defined(GRIT_POWER_BLOB)
+TString *luaS_newblob (lua_State *L, const char *str, size_t l) {
+  TString *ts;
+  if (l_unlikely(l >= (MAX_SIZE - sizeof(TString))))
+    luaM_toobig(L);
+  ts = luaS_createlngstrobj(L, l);
+  ts->tt = LUA_VBLOBSTR;  /* a long string that is not interned or hashed */
+  if (str != NULL)
+    memcpy(getlngstr(ts), str, l);
+  else
+    memset(getlngstr(ts), 0, l);
+  return ts;
+}
+#endif
 
 /*
 ** Create or reuse a zero-terminated string, first checking in the
@@ -318,6 +332,7 @@ static void f_newext (lua_State *L, void *ud) {
 TString *luaS_newextlstr (lua_State *L,
 	          const char *s, size_t len, lua_Alloc falloc, void *ud) {
   struct NewExt ne;
+  ne.ts = NULL;  /* (set by 'f_newext') */
   if (!falloc) {
     ne.kind = LSTRFIX;
     f_newext(L, &ne);  /* just create header */

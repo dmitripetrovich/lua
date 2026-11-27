@@ -193,7 +193,7 @@ typedef void (*voidf)(void);
 */
 #if !defined(l_noret)
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) || __has_attribute(__noreturn__)
 #define l_noret		void __attribute__((noreturn))
 #elif defined(_MSC_VER) && _MSC_VER >= 1200
 #define l_noret		void __declspec(noreturn)

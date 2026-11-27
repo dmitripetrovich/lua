@@ -19,6 +19,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "llimits.h"
+#include "lglmaux.h"
 
 
 /*
@@ -34,6 +35,14 @@
 #define aux_getn(L,n,w)	(checktab(L, n, (w) | TAB_L), luaL_len(L, n))
 
 
+#if defined(GRIT_POWER_READONLY)
+#define checkwritable(L,arg) \
+  luaL_argcheck(L, !lua_isreadonly(L, arg), arg, "table is readonly")
+#else
+#define checkwritable(L,arg)	((void)0)
+#endif
+
+
 static int checkfield (lua_State *L, const char *key, int n) {
   lua_pushstring(L, key);
   return (lua_rawget(L, -n) != LUA_TNIL);
@@ -45,7 +54,9 @@ static int checkfield (lua_State *L, const char *key, int n) {
 ** has a metatable with the required metamethods).
 */
 static void checktab (lua_State *L, int arg, int what) {
-  int tp = lua_type(L, arg);
+  int tp = lua_rawtype(L, arg);
+  if (what & TAB_W)
+    checkwritable(L, arg);
   if (tp != LUA_TTABLE) {  /* is it not a table? */
     int n = 1;  /* number of elements to pop */
     if (lua_getmetatable(L, arg) &&  /* must have metatable */
@@ -67,6 +78,7 @@ static int tcreate (lua_State *L) {
   luaL_argcheck(L, sizeseq <= cast_uint(INT_MAX), 1, "out of range");
   luaL_argcheck(L, sizerest <= cast_uint(INT_MAX), 2, "out of range");
   lua_createtable(L, cast_int(sizeseq), cast_int(sizerest));
+  luaL_checkhook(L, sizeseq + sizerest);
   return 1;
 }
 
@@ -82,11 +94,13 @@ static int tinsert (lua_State *L) {
     }
     case 3: {
       lua_Integer i;
+      size_t steps = 0;
       pos = luaL_checkinteger(L, 2);  /* 2nd argument is the position */
       /* check whether 'pos' is in [1, e] */
       luaL_argcheck(L, (lua_Unsigned)pos - 1u < (lua_Unsigned)e, 2,
                        "position out of bounds");
       for (i = e; i > pos; i--) {  /* move up elements */
+        luaL_hooksteps(L, &steps, 1);
         lua_geti(L, 1, i - 1);
         lua_seti(L, 1, i);  /* t[i] = t[i - 1] */
       }
@@ -104,12 +118,14 @@ static int tinsert (lua_State *L) {
 static int tremove (lua_State *L) {
   lua_Integer size = aux_getn(L, 1, TAB_RW);
   lua_Integer pos = luaL_optinteger(L, 2, size);
+  size_t steps = 0;
   if (pos != size)  /* validate 'pos' if given */
     /* check whether 'pos' is in [1, size + 1] */
     luaL_argcheck(L, (lua_Unsigned)pos - 1u <= (lua_Unsigned)size, 2,
                      "position out of bounds");
   lua_geti(L, 1, pos);  /* result = t[pos] */
   for ( ; pos < size; pos++) {
+    luaL_hooksteps(L, &steps, 1);
     lua_geti(L, 1, pos + 1);
     lua_seti(L, 1, pos);  /* t[pos] = t[pos + 1] */
   }
@@ -134,6 +150,7 @@ static int tmove (lua_State *L) {
   checktab(L, tt, TAB_W);
   if (e >= f) {  /* otherwise, nothing to move */
     lua_Integer n, i;
+    size_t steps = 0;
     luaL_argcheck(L, f > 0 || e < LUA_MAXINTEGER + f, 3,
                   "too many elements to move");
     n = e - f + 1;  /* number of elements to move */
@@ -141,12 +158,14 @@ static int tmove (lua_State *L) {
                   "destination wrap around");
     if (t > e || t <= f || (tt != 1 && !lua_compare(L, 1, tt, LUA_OPEQ))) {
       for (i = 0; i < n; i++) {
+        luaL_hooksteps(L, &steps, 1);
         lua_geti(L, 1, f + i);
         lua_seti(L, tt, t + i);
       }
     }
     else {
       for (i = n - 1; i >= 0; i--) {
+        luaL_hooksteps(L, &steps, 1);
         lua_geti(L, 1, f + i);
         lua_seti(L, tt, t + i);
       }
@@ -172,9 +191,11 @@ static int tconcat (lua_State *L) {
   size_t lsep;
   const char *sep = luaL_optlstring(L, 2, "", &lsep);
   lua_Integer i = luaL_optinteger(L, 3, 1);
+  size_t steps = 0;
   last = luaL_optinteger(L, 4, last);
   luaL_buffinit(L, &b);
   for (; i < last; i++) {
+    luaL_hooksteps(L, &steps, 1);
     addfield(L, &b, i);
     luaL_addlstring(&b, sep, lsep);
   }
@@ -200,15 +221,20 @@ static int tpack (lua_State *L) {
     lua_seti(L, 1, i);
   lua_pushinteger(L, n);
   lua_setfield(L, 1, "n");  /* t.n = number of elements */
+  luaL_checkhook(L, (lua_Unsigned)n);
   return 1;  /* return table */
 }
 
 
 static int tunpack (lua_State *L) {
   lua_Unsigned n;
-  lua_Integer len = aux_getn(L, 1, TAB_R);
-  lua_Integer i = luaL_optinteger(L, 2, 1);
-  lua_Integer e = luaL_opt(L, luaL_checkinteger, 3, len);
+  lua_Integer len, i, e;
+  if (lua_rawtype(L, 1) == LUA_TVECTOR || lua_rawtype(L, 1) == LUA_TMATRIX)
+    return luaglm_unpack(L, 1);
+
+  len = aux_getn(L, 1, TAB_R);
+  i = luaL_optinteger(L, 2, 1);
+  e = luaL_opt(L, luaL_checkinteger, 3, len);
   if (i > e) return 0;  /* empty range */
   n = l_castS2U(e) - l_castS2U(i);  /* number of elements minus 1 */
   if (l_unlikely(n >= (unsigned int)INT_MAX  ||
@@ -218,6 +244,7 @@ static int tunpack (lua_State *L) {
     lua_geti(L, 1, i);
   }
   lua_geti(L, 1, e);  /* push last element */
+  luaL_checkhook(L, n);
   return (int)n;
 }
 
@@ -272,6 +299,7 @@ static void set2 (lua_State *L, IdxT i, IdxT j) {
 ** index 'b' (according to the order of the sort).
 */
 static int sort_comp (lua_State *L, int a, int b) {
+  lua_checkhook(L, 1);
   if (lua_isnil(L, 2))  /* no function? */
     return lua_compare(L, a, b, LUA_OPLT);  /* a < b */
   else {  /* function */
@@ -406,6 +434,110 @@ static int sort (lua_State *L) {
   return 0;
 }
 
+#if defined(GRIT_POWER_WOW)
+static int tab_type (lua_State *L) {
+  if (lua_type(L, 1) == LUA_TTABLE) {
+    switch (lua_tabletype(L, 1)) {
+      case LUA_TTEMPTY: lua_pushstring(L, "empty"); break;
+      case LUA_TTARRAY: lua_pushstring(L, "array"); break;
+      case LUA_TTHASH: lua_pushstring(L, "hash"); break;
+      case LUA_TTMIXED: lua_pushstring(L, "mixed"); break;
+      default: luaL_pushfail(L); break;
+    }
+  }
+  else {
+    luaL_checkany(L, 1);
+    luaL_pushfail(L);
+  }
+  return 1;
+}
+
+static int treset (lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  checkwritable(L, 1);
+  luaL_checkhook(L, lua_wipetable(L, 1));
+  lua_pushvalue(L, 1);
+  return 1;
+}
+
+static int tfill (lua_State *L) {
+  lua_Unsigned size = (lua_Unsigned)luaL_checkinteger(L, 1);
+  luaL_argcheck(L, size <= cast_uint(INT_MAX), 1, "out of range");
+  if (lua_isnoneornil(L, 2))
+    lua_createtable(L, cast_int(size), 0);
+  else
+    lua_filltable(L, cast_int(size), 2);
+  luaL_checkhook(L, size);
+  return 1;
+}
+
+static int tcompact (lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  checkwritable(L, 1);
+  luaL_checkhook(L, lua_compacttable(L, 1));
+  lua_pushvalue(L, 1);
+  return 1;
+}
+
+static int tclone (lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  if (lua_gettop(L) >= 2)  /* supplied sink */
+    luaL_checktype(L, 2, LUA_TTABLE);
+  else
+    lua_newtable(L);
+#if defined(GRIT_POWER_READONLY)
+  if (!lua_rawequal(L, 1, 2))
+    checkwritable(L, 2);
+#endif
+
+  luaL_checkhook(L, lua_clonetable(L, 1, 2));
+  lua_pushvalue(L, 2);
+  return 1;
+}
+#endif
+
+#if defined(GRIT_POWER_FINDSPLIT)
+static int tfind (lua_State *L) {
+  lua_Integer i;
+  lua_Integer first;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  luaL_checkany(L, 2);
+  i = luaL_optinteger(L, 3, 1);
+  luaL_argcheck(L, i >= 1, 3, "index out of range");
+  first = i;
+  for (;; i++) {
+    if (lua_rawgeti(L, 1, i) == LUA_TNIL)
+      break;
+    if (lua_rawequal(L, -1, 2)) {
+      luaL_checkhook(L, l_castS2U(i - first + 1));
+      lua_pushinteger(L, i);
+      return 1;
+    }
+    lua_pop(L, 1);
+  }
+  luaL_checkhook(L, l_castS2U(i - first + 1));
+  lua_pushnil(L);
+  return 1;
+}
+#endif
+
+#if defined(GRIT_POWER_READONLY)
+static int tfreeze (lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  if (l_unlikely(luaL_getmetafield(L, 1, "__metatable") != LUA_TNIL))
+    return luaL_error(L, "cannot change a protected metatable");
+  lua_setreadonly(L, 1, 1);
+  lua_pushvalue(L, 1);
+  return 1;
+}
+
+static int tisfrozen (lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_pushboolean(L, lua_isreadonly(L, 1));
+  return 1;
+}
+#endif
+
 /* }====================================================== */
 
 
@@ -418,6 +550,21 @@ static const luaL_Reg tab_funcs[] = {
   {"remove", tremove},
   {"move", tmove},
   {"sort", sort},
+#if defined(GRIT_POWER_WOW)
+  {"type", tab_type},
+  {"new", tcreate},
+  {"wipe", treset}, {"clear", treset},
+  {"clone", tclone},
+  {"fill", tfill},
+  {"compact", tcompact},
+#endif
+#if defined(GRIT_POWER_READONLY)
+  {"freeze", tfreeze},
+  {"isfrozen", tisfrozen},
+#endif
+#if defined(GRIT_POWER_FINDSPLIT)
+  {"find", tfind},
+#endif
   {NULL, NULL}
 };
 

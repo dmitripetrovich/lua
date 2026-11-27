@@ -109,6 +109,18 @@ static const void *const disptab[NUM_OPCODES] = {
 &&L_OP_GETVARG,
 &&L_OP_ERRNNIL,
 &&L_OP_VARARGPREP,
+#if defined(GRIT_POWER_FASTCALL)
+&&L_OP_FASTCALL,
+#endif
+#if defined(GRIT_POWER_IMPORT)
+&&L_OP_GETIMPORT,
+#endif
+#if defined(GRIT_POWER_INTERP)
+&&L_OP_TOSTRING,
+#endif
+#if defined(GRIT_POWER_DEFER)
+&&L_OP_DEFER,
+#endif
 &&L_OP_EXTRAARG
 
 };

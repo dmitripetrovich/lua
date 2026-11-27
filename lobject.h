@@ -22,6 +22,9 @@
 #define LUA_TUPVAL	LUA_NUMTYPES  /* upvalues */
 #define LUA_TPROTO	(LUA_NUMTYPES+1)  /* function prototypes */
 #define LUA_TDEADKEY	(LUA_NUMTYPES+2)  /* removed keys in tables */
+#if defined(LUA_EXT_ITERATION)
+#define LUA_TITER	(LUA_NUMTYPES+3)  /* positions of optimized 'for' loops */
+#endif
 
 
 
@@ -43,15 +46,27 @@
 
 
 
+/* Internal vector representation */
+typedef union luai_Float4 {
+  lua_vec4 v4;
+  lua_vec3 v3;
+  lua_vec2 v2;
+  lua_versor q;
+} luai_Float4;
+
 /*
 ** Union of all Lua values
 */
 typedef union Value {
   struct GCObject *gc;    /* collectable objects */
   void *p;         /* light userdata */
+  luai_Float4 f4;  /* vector and quaternion stub */
   lua_CFunction f; /* light C functions */
   lua_Integer i;   /* integer numbers */
   lua_Number n;    /* float numbers */
+#if defined(LUA_EXT_ITERATION)
+  unsigned int it; /* position of an optimized 'for' loop */
+#endif
   /* not used, but may avoid warnings for uninitialized value */
   lu_byte ub;
 } Value;
@@ -149,6 +164,9 @@ typedef union StackValue {
   TValue val;
   struct {
     TValuefields;
+#if defined(GRIT_POWER_DEFER)
+    lu_byte is_deferred; /* 1 if deferred function, regular TBC otherwise. */
+#endif
     unsigned short delta;
   } tbclist;
 } StackValue;
@@ -373,10 +391,17 @@ typedef struct GCObject {
 /* Variant tags for strings */
 #define LUA_VSHRSTR	makevariant(LUA_TSTRING, 0)  /* short strings */
 #define LUA_VLNGSTR	makevariant(LUA_TSTRING, 1)  /* long strings */
+#if defined(GRIT_POWER_BLOB)
+  #define LUA_VBLOBSTR makevariant(LUA_TSTRING, 2)  /* long blobs */
+#endif
 
 #define ttisstring(o)		checktype((o), LUA_TSTRING)
 #define ttisshrstring(o)	checktag((o), ctb(LUA_VSHRSTR))
 #define ttislngstring(o)	checktag((o), ctb(LUA_VLNGSTR))
+#if defined(GRIT_POWER_BLOB)
+  #define ttisblobstring(o)	checktag((o), ctb(LUA_VBLOBSTR))
+  #define islongstring(tt) ((tt) == LUA_VLNGSTR || (tt) == LUA_VBLOBSTR)
+#endif
 
 #define tsvalueraw(v)	(gco2ts((v).gc))
 
@@ -543,6 +568,19 @@ typedef struct Udata0 {
 typedef l_uint32 Instruction;
 
 
+#if defined(GRIT_POWER_IMPORT)
+typedef struct Import {
+  struct Table *env;
+  lua_Unsigned epoch;
+  TValue value;
+  short k[3];
+  lu_byte up;
+  lu_byte n;
+  lu_byte skip;  /* leaf is a plain value: not cached, never resolved again */
+} Import;
+#endif
+
+
 /*
 ** Description of an upvalue for function prototypes
 */
@@ -618,6 +656,10 @@ typedef struct Proto {
   Instruction *code;  /* opcodes */
   struct Proto **p;  /* functions defined inside the function */
   Upvaldesc *upvalues;  /* upvalue information */
+#if defined(GRIT_POWER_IMPORT)
+  Import *imports;
+  int sizeimports;
+#endif
   ls_byte *lineinfo;  /* information about source lines (debug information) */
   AbsLineInfo *abslineinfo;  /* idem */
   LocVar *locvars;  /* information about local variables (debug information) */
@@ -778,6 +820,9 @@ typedef struct Table {
   CommonHeader;
   lu_byte flags;  /* 1<<p means tagmethod(p) is not present */
   lu_byte lsizenode;  /* log2 of number of slots of 'node' array */
+#if defined(GRIT_POWER_IMPORT) && defined(LUA_DEBUG)
+  lu_byte imported;  /* see 'isimported' */
+#endif
   unsigned int asize;  /* number of slots in 'array' array */
   Value *array;  /* array part */
   Node *node;
@@ -817,6 +862,144 @@ typedef struct Table {
 
 /* }================================================================== */
 
+/*
+** {==================================================================
+** Optimized iteration
+** ===================================================================
+*/
+
+#if defined(LUA_EXT_ITERATION)
+
+/*
+** Variant tags for the position kept in a generic 'for' loop's closing
+** slot: 'next' (pairs), 'ipairs' honouring __index, and raw 'ipairs'
+*/
+#define LUA_VPAIRS	makevariant(LUA_TITER, 0)
+#define LUA_VIPAIRS	makevariant(LUA_TITER, 1)
+#define LUA_VIPAIRSRAW	makevariant(LUA_TITER, 2)
+
+#define ttisitern(o)	checktype((o), LUA_TITER)
+#define ttispairs(o)	checktag((o), LUA_VPAIRS)
+#define ttisipairsraw(o)	checktag((o), LUA_VIPAIRSRAW)
+
+#define itervalue(o)	check_exp(ttisitern(o), val_(o).it)
+#define setitervalue(obj,x,t) \
+	{ TValue *io=(obj); val_(io).it=(x); settt_(io, t); }
+#define chgitervalue(obj,x) \
+	{ TValue *io=(obj); lua_assert(ttisitern(io)); val_(io).it=(x); }
+
+#endif
+
+/* }================================================================== */
+
+
+/*
+** {==================================================================
+** Vector Object API
+** @ImplicitVec: single component vectors are represented by LUA_TNUMBER
+** ===================================================================
+*/
+
+/* Variant tags for vectors */
+#if LUA_VVECTOR2 != makevariant(LUA_TVECTOR, 0)
+  #error "Invalid vector2 variant"
+#elif LUA_VVECTOR3 != makevariant(LUA_TVECTOR, 1)
+  #error "Invalid vector3 variant"
+#elif LUA_VVECTOR4 != makevariant(LUA_TVECTOR, 2)
+  #error "Invalid vector4 variant"
+#elif LUA_VQUAT != makevariant(LUA_TVECTOR, 3)
+  #error "Invalid quaternion variant"
+#endif
+
+#define ttisvector(o) checktype((o), LUA_TVECTOR)
+#define ttisvector2(o) checktag((o), LUA_VVECTOR2)
+#define ttisvector3(o) checktag((o), LUA_VVECTOR3)
+#define ttisvector4(o) checktag((o), LUA_VVECTOR4)
+#define ttisquat(o) checktag((o), LUA_VQUAT)
+
+#define vvaltt(o) rawtt(o)
+#define vvalueraw(o) ((o).f4)
+#define vvalue_(o) vvalueraw(val_((o)))
+#define vvalue(o) check_exp(ttisvector(o), vvalue_(o))
+#define setvvalue(obj, x, o) \
+  LUA_MLM_BEGIN              \
+  TValue *io = (obj);        \
+  val_(io).f4 = (x);         \
+  settt_(io, (o));           \
+  LUA_MLM_END
+
+/* get/set wrappers for accessing luai_Float4 by index */
+#define vgeti(v, i) ((v).v4[i])
+#define vseti(v, i, f) ((v).v4[i] = (f))
+
+/* Compute the vector tag associated with component size L. Does not sanitize
+** and assumes equals 2, 3, or 4 */
+#define vvaltag(L) cast_byte(makevariant(LUA_TVECTOR, ((L) - 2) /* & 0x3 */))
+
+/* Compute the vector length associated with vector tag V. Does not sanitize
+** and assumes a valid tag */
+#define vvallen(V) (((V) == LUA_VQUAT) ? 4 : (2 + (((V) & 0x30) >> 4)))
+#define ttvlen(o) vvallen(vvaltt(o))
+
+/* Compare raw types (used to verify mat+mat or vec+vec operations) */
+#define tteq(o1, o2) (rawtt(o1) == rawtt(o2))
+
+/* Compare variant bits (used to verify dimensions to vec+mat operations) */
+#define ttvareq(o1, o2) ((rawtt(o1) & 0x30) == (rawtt(o2) & 0x30))
+
+/* Table for accessing (and swizzling) vectors. */
+LUAI_DDEC(const lu_byte luaO_vecindex[UCHAR_MAX + 1];)
+
+/* }================================================================== */
+
+/*
+** {==================================================================
+** Matrix Object API
+** ===================================================================
+*/
+
+typedef union lua_Matrix {
+  lua_mat4 m4;  /* X-by-4 matrix */
+  lua_mat3 m3;  /* X-by-3 matrix */
+  lua_mat2 m2;  /* X-by-2 matrix */
+} lua_Matrix;
+
+typedef struct GCMatrix {
+  CommonHeader;
+  lua_Matrix m;
+} GCMatrix;
+
+#define LUA_VMATRIX2 makevariant(LUA_TMATRIX, 0)
+#define LUA_VMATRIX3 makevariant(LUA_TMATRIX, 1)
+#define LUA_VMATRIX4 makevariant(LUA_TMATRIX, 2)
+
+#define ttismatrix(o) checktype((o), LUA_TMATRIX)
+#define ttismatrix2(o) checktag((o), ctb(LUA_VMATRIX2))
+#define ttismatrix3(o) checktag((o), ctb(LUA_VMATRIX3))
+#define ttismatrix4(o) checktag((o), ctb(LUA_VMATRIX4))
+#define ttisglm(o) (ttisvector(o) || ttismatrix(o))
+
+#define mvaltt(o) ttypetag(o)
+#define mvalue_(o) gco2mat(val_(o).gc)->m
+
+#define mvalue(o) check_exp(ttismatrix(o), mvalue_(o))
+#define m2value(o) check_exp(ttismatrix2(o), mvalue_(o).m2)
+#define m3value(o) check_exp(ttismatrix3(o), mvalue_(o).m3)
+#define m4value(o) check_exp(ttismatrix4(o), mvalue_(o).m4)
+#define setmvalue(L, o, x, t) \
+  LUA_MLM_BEGIN               \
+  TValue *io = (o);           \
+  GCMatrix *x_ = (x);         \
+  val_(io).gc = obj2gco(x_);  \
+  settt_(io, ctb(t));         \
+  checkliveness(L, io);       \
+  LUA_MLM_END
+
+#define mvaltag(L) cast_byte(makevariant(LUA_TMATRIX, ((L) - 2) /* & 0x3 */))
+#define mvallen(V) (2 + (((V) & 0x30) >> 4))
+#define ttmlen(o) mvallen(mvaltt(o))
+
+/* }================================================================== */
 
 
 /*
@@ -859,7 +1042,16 @@ LUAI_FUNC const char *luaO_pushvfstring (lua_State *L, const char *fmt,
                                                        va_list argp);
 LUAI_FUNC const char *luaO_pushfstring (lua_State *L, const char *fmt, ...);
 LUAI_FUNC void luaO_chunkid (char *out, const char *source, size_t srclen);
+LUAI_FUNC lua_Integer luaO_HashString (const char *string, size_t length, int ignore_case);
+LUAI_FUNC int lglm_tostr (const TValue *obj, char *buff, size_t len);
 
+#if defined(GRIT_POWER_GAMELUA)
+/*
+** GameLua: scriptHandler
+*/
+
+LUA_API const TValue *lua_getvalue (lua_State* L, int idx);
+#endif
 
 #endif
 

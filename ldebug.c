@@ -159,6 +159,36 @@ LUA_API int lua_gethookcount (lua_State *L) {
 }
 
 
+/*
+** Charge 'steps' instructions' worth of work done inside a C function
+** to the count hook, calling the hook when its count runs out, so that
+** long loops in C can be interrupted the same way as Lua code.
+** A count hook may yield, which a C function cannot do in the middle
+** of its work; so, in a thread that can yield, the hook is left for
+** the next Lua instruction, where it runs (and yields) as usual.
+*/
+#if defined(GRIT_POWER_CHECKHOOK) || defined(GRIT_POWER_BUDGET)
+LUA_API void lua_checkhook (lua_State *L, int steps) {
+  lua_lock(L);
+#if defined(GRIT_POWER_CHECKHOOK)
+  if ((L->hookmask & LUA_MASKCOUNT) && L->basehookcount > 0 && (L->hookcount -= steps) <= 0) {
+    if (yieldable(L))
+      L->hookcount = 1;  /* call it at the next instruction */
+    else {
+      resethookcount(L);
+      luaD_hook(L, LUA_HOOKCOUNT, -1, 0, 0);
+    }
+  }
+#endif
+#if defined(GRIT_POWER_BUDGET)
+  if ((G(L)->budget -= steps) <= 0)
+    luaD_budget(L);
+#endif
+  lua_unlock(L);
+}
+#endif
+
+
 LUA_API int lua_getstack (lua_State *L, int level, lua_Debug *ar) {
   int status;
   CallInfo *ci;
@@ -232,6 +262,11 @@ LUA_API const char *lua_getlocal (lua_State *L, const lua_Debug *ar, int n) {
     StkId pos = NULL;  /* to avoid warnings */
     name = luaG_findlocal(L, ar->i_ci, n, &pos);
     if (name) {
+#if defined(LUA_EXT_ITERATION)
+      if (l_unlikely(ttisitern(s2v(pos))))  /* an optimized loop's position */
+        setnilvalue(s2v(L->top.p));
+      else
+#endif
       setobjs2s(L, L->top.p, pos);
       api_incr_top(L);
     }
@@ -248,6 +283,15 @@ LUA_API const char *lua_setlocal (lua_State *L, const lua_Debug *ar, int n) {
   name = luaG_findlocal(L, ar->i_ci, n, &pos);
   if (name) {
     api_checkpop(L, 1);
+#if defined(LUA_EXT_ITERATION)
+    {  /* a changed loop variable: its loop goes back to calling */
+      StkId base = ar->i_ci->func.p + 1;
+      StkId p = (pos - base >= 2) ? pos - 2 : base;
+      for (; p <= pos + 2 && p < L->top.p - 1; p++)
+        if (ttisitern(s2v(p)))
+          setnilvalue(s2v(p));
+    }
+#endif
     setobjs2s(L, pos, L->top.p - 1);
     L->top.p--;  /* pop value */
   }
@@ -868,6 +912,13 @@ l_noret luaG_runerror (lua_State *L, const char *fmt, ...) {
   }
   luaG_errormsg(L);
 }
+
+
+#if defined(GRIT_POWER_READONLY)
+l_noret luaG_readonlyerror (lua_State *L) {
+  luaG_runerror(L, "attempting to modify a readonly value");
+}
+#endif
 
 
 /*

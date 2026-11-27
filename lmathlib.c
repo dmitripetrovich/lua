@@ -21,6 +21,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "llimits.h"
+#include "lglmaux.h"
 
 
 #undef PI
@@ -166,6 +167,50 @@ static int math_sqrt (lua_State *L) {
 }
 
 
+#if defined(GRIT_COMPAT_GLM)
+/* grit-lua compatibility: numbers clamp to a float */
+static int math_clamp (lua_State *L) {
+  if (lua_type(L, 1) == LUA_TNUMBER && lua_type(L, 2) == LUA_TNUMBER && lua_type(L, 3) == LUA_TNUMBER) {
+    lua_Number x = lua_tonumber(L, 1);
+    lua_Number lo = lua_tonumber(L, 2);
+    lua_Number hi = lua_tonumber(L, 3);
+    lua_pushnumber(L, l_mathop(fmin)(l_mathop(fmax)(x, lo), hi));
+    return 1;
+  }
+  return luaglm_clamp(L);
+}
+#endif
+
+
+#if defined(GRIT_POWER_STDEXT)
+/* -1, 0 or 1, an integer for integers; NaN gives 0, as in Luau */
+static int math_sign (lua_State *L) {
+  if (lua_isinteger(L, 1)) {
+    lua_Integer n = lua_tointeger(L, 1);
+    lua_pushinteger(L, (n > 0) - (n < 0));
+  }
+  else {
+    lua_Number x = luaL_checknumber(L, 1);
+    lua_pushnumber(L, (x > 0) ? l_mathop(1.0) : (x < 0) ? l_mathop(-1.0) : l_mathop(0.0));
+  }
+  return 1;
+}
+
+
+/* a + (b - a) * t, exactly b at t == 1 as in Luau; vectors go to LuaGLM's mix */
+static int math_lerp (lua_State *L) {
+  if (lua_type(L, 1) == LUA_TNUMBER && lua_type(L, 2) == LUA_TNUMBER && lua_type(L, 3) == LUA_TNUMBER) {
+    lua_Number a = lua_tonumber(L, 1);
+    lua_Number b = lua_tonumber(L, 2);
+    lua_Number t = lua_tonumber(L, 3);
+    lua_pushnumber(L, (t == l_mathop(1.0)) ? b : a + (b - a) * t);
+    return 1;
+  }
+  return luaglm_mix(L);
+}
+#endif
+
+
 static int math_ult (lua_State *L) {
   lua_Integer a = luaL_checkinteger(L, 1);
   lua_Integer b = luaL_checkinteger(L, 2);
@@ -223,9 +268,20 @@ static int math_frexp (lua_State *L) {
 }
 
 
+/* an exponent argument, clamped to 'int' (beyond it the result saturates anyway) */
+static int checkexp (lua_State *L, int arg) {
+  lua_Integer e = luaL_checkinteger(L, arg);
+  if (e > INT_MAX)
+    return INT_MAX;
+  if (e < INT_MIN)
+    return INT_MIN;
+  return (int)e;
+}
+
+
 static int math_ldexp (lua_State *L) {
   lua_Number x = luaL_checknumber(L, 1);
-  int ep = (int)luaL_checkinteger(L, 2);
+  int ep = checkexp(L, 2);
   lua_pushnumber(L, l_mathop(ldexp)(x, ep));
   return 1;
 }
@@ -702,6 +758,140 @@ static int math_log10 (lua_State *L) {
 /* }================================================================== */
 
 
+/*
+** {==================================================================
+** C99 functions (LUA_C99_MATHLIB)
+** ===================================================================
+*/
+#if defined(LUA_C99_MATHLIB)
+static int math_asinh (lua_State *L) {
+  lua_pushnumber(L, l_mathop(asinh)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_acosh (lua_State *L) {
+  lua_pushnumber(L, l_mathop(acosh)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_atanh (lua_State *L) {
+  lua_pushnumber(L, l_mathop(atanh)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_cbrt (lua_State *L) {
+  lua_pushnumber(L, l_mathop(cbrt)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_copysign (lua_State *L) {
+  lua_pushnumber(L, l_mathop(copysign)(luaL_checknumber(L, 1), luaL_checknumber(L, 2)));
+  return 1;
+}
+
+static int math_erf (lua_State *L) {
+  lua_pushnumber(L, l_mathop(erf)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_erfc (lua_State *L) {
+  lua_pushnumber(L, l_mathop(erfc)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_exp2 (lua_State *L) {
+  lua_pushnumber(L, l_mathop(exp2)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_expm1 (lua_State *L) {
+  lua_pushnumber(L, l_mathop(expm1)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_fdim (lua_State *L) {
+  lua_pushnumber(L, l_mathop(fdim)(luaL_checknumber(L, 1), luaL_checknumber(L, 2)));
+  return 1;
+}
+
+static int math_gamma (lua_State *L) {
+  lua_pushnumber(L, l_mathop(tgamma)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_hypot (lua_State *L) {
+  lua_pushnumber(L, l_mathop(hypot)(luaL_checknumber(L, 1), luaL_checknumber(L, 2)));
+  return 1;
+}
+
+static int math_isfinite (lua_State *L) {
+  lua_pushboolean(L, isfinite(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_isinf (lua_State *L) {
+  lua_pushboolean(L, isinf(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_isnan (lua_State *L) {
+  lua_pushboolean(L, isnan(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_isnormal (lua_State *L) {
+  lua_pushboolean(L, isnormal(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_lgamma (lua_State *L) {
+  lua_pushnumber(L, l_mathop(lgamma)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_log1p (lua_State *L) {
+  lua_pushnumber(L, l_mathop(log1p)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_logb (lua_State *L) {
+  lua_pushnumber(L, l_mathop(logb)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_nearbyint (lua_State *L) {
+  lua_pushnumber(L, l_mathop(nearbyint)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_nextafter (lua_State *L) {
+  lua_pushnumber(L, l_mathop(nextafter)(luaL_checknumber(L, 1), luaL_checknumber(L, 2)));
+  return 1;
+}
+
+static int math_remainder (lua_State *L) {
+  lua_pushnumber(L, l_mathop(remainder)(luaL_checknumber(L, 1), luaL_checknumber(L, 2)));
+  return 1;
+}
+
+static int math_round (lua_State *L) {
+  lua_pushnumber(L, l_mathop(round)(luaL_checknumber(L, 1)));
+  return 1;
+}
+
+static int math_scalbn (lua_State *L) {
+  lua_pushnumber(L, l_mathop(scalbn)(luaL_checknumber(L, 1), checkexp(L, 2)));
+  return 1;
+}
+
+static int math_trunc (lua_State *L) {
+  lua_pushnumber(L, l_mathop(trunc)(luaL_checknumber(L, 1)));
+  return 1;
+}
+#endif
+/* }================================================================== */
+
+
 
 static const luaL_Reg mathlib[] = {
   {"abs", math_abs},
@@ -735,6 +925,41 @@ static const luaL_Reg mathlib[] = {
   {"pow", math_pow},
   {"log10", math_log10},
 #endif
+#if defined(LUA_C99_MATHLIB)
+  { "asinh", math_asinh },
+  { "acosh", math_acosh },
+  { "atanh", math_atanh },
+  { "cbrt", math_cbrt },
+  { "copysign", math_copysign },
+  { "erf", math_erf },
+  { "erfc", math_erfc },
+  { "exp2", math_exp2 },
+  { "expm1", math_expm1 },
+  { "fdim", math_fdim },
+  { "gamma", math_gamma },
+  { "hypot", math_hypot },
+  { "isfinite", math_isfinite },
+  { "isinf", math_isinf },
+  { "isnan", math_isnan },
+  { "isnormal", math_isnormal },
+  { "lgamma", math_lgamma },
+  { "log1p", math_log1p },
+  { "logb", math_logb },
+  { "nearbyint", math_nearbyint },
+  { "nextafter", math_nextafter },
+  { "remainder", math_remainder },
+  { "round", math_round },
+  { "scalbn", math_scalbn },
+  { "trunc", math_trunc },
+#endif
+#if defined(GRIT_COMPAT_GLM)
+  /* grit-lua compatibility */
+  { "clamp", math_clamp },
+#endif
+#if defined(GRIT_POWER_STDEXT)
+  {"sign", math_sign},
+  {"lerp", math_lerp},
+#endif
   /* placeholders */
   {"random", NULL},
   {"randomseed", NULL},
@@ -759,7 +984,26 @@ LUAMOD_API int luaopen_math (lua_State *L) {
   lua_setfield(L, -2, "maxinteger");
   lua_pushinteger(L, LUA_MININTEGER);
   lua_setfield(L, -2, "mininteger");
+#if defined(LUA_C99_MATHLIB)
+  lua_pushnumber(L, LUA_NUMBER_EPS);
+  lua_setfield(L, -2, "eps");
+  lua_pushnumber(L, (lua_Number)FLT_EPSILON);
+  lua_setfield(L, -2, "feps");
+#endif
   setrandfunc(L);
+#if defined(GRIT_POWER_FASTCALL)
+  lua_setfastcall(L, LUA_FASTABS, math_abs);
+  lua_setfastcall(L, LUA_FASTFLOOR, math_floor);
+  lua_setfastcall(L, LUA_FASTCEIL, math_ceil);
+  lua_setfastcall(L, LUA_FASTSQRT, math_sqrt);
+  lua_setfastcall(L, LUA_FASTMIN, math_min);
+  lua_setfastcall(L, LUA_FASTMAX, math_max);
+  lua_setfastcall(L, LUA_FASTSIN, math_sin);
+  lua_setfastcall(L, LUA_FASTCOS, math_cos);
+#if defined(GRIT_COMPAT_GLM)
+  lua_setfastcall(L, LUA_FASTCLAMP, math_clamp);
+#endif
+#endif
   return 1;
 }
 

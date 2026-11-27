@@ -23,6 +23,19 @@
 #include "lundump.h"
 
 
+#if defined(LUA_NO_DUMP)
+#include "ldebug.h"
+
+int luaU_dump(lua_State *L, const Proto *f, lua_Writer w, void *data, int strip) {
+  UNUSED(L);
+  UNUSED(f);
+  UNUSED(w);
+  UNUSED(data);
+  UNUSED(strip);
+  luaG_runerror(L, "cannot dump functions (built with LUA_NO_DUMP)");
+}
+#else
+
 typedef struct {
   lua_State *L;
   lua_Writer writer;
@@ -185,7 +198,11 @@ static void dumpConstants (DumpState *D, const Proto *f) {
   for (i = 0; i < n; i++) {
     const TValue *o = &f->k[i];
     int tt = ttypetag(o);
+#if defined(GRIT_POWER_BLOB)  /* Blobs are dumped as long strings */
+    dumpByte(D, tt == LUA_VBLOBSTR ? LUA_VLNGSTR : tt);
+#else
     dumpByte(D, tt);
+#endif
     switch (tt) {
       case LUA_VNUMFLT:
         dumpNumber(D, fltvalue(o));
@@ -194,6 +211,9 @@ static void dumpConstants (DumpState *D, const Proto *f) {
         dumpInteger(D, ivalue(o));
         break;
       case LUA_VSHRSTR:
+#if defined(GRIT_POWER_BLOB)
+      case LUA_VBLOBSTR:
+#endif
       case LUA_VLNGSTR:
         dumpString(D, tsvalue(o));
         break;
@@ -251,6 +271,20 @@ static void dumpDebug (DumpState *D, const Proto *f) {
 }
 
 
+#if defined(GRIT_POWER_IMPORT)
+static void dumpImports (DumpState *D, const Proto *f) {
+  int i, j;
+  dumpInt(D, f->sizeimports);
+  for (i = 0; i < f->sizeimports; i++) {
+    dumpByte(D, f->imports[i].up);
+    dumpByte(D, f->imports[i].n);
+    for (j = 0; j < 3; j++)
+      dumpInt(D, f->imports[i].k[j]);
+  }
+}
+#endif
+
+
 static void dumpFunction (DumpState *D, const Proto *f) {
   dumpInt(D, f->linedefined);
   dumpInt(D, f->lastlinedefined);
@@ -260,6 +294,9 @@ static void dumpFunction (DumpState *D, const Proto *f) {
   dumpCode(D, f);
   dumpConstants(D, f);
   dumpUpvalues(D, f);
+#if defined(GRIT_POWER_IMPORT)
+  dumpImports(D, f);
+#endif
   dumpProtos(D, f);
   dumpString(D, D->strip ? NULL : f->source);
   dumpDebug(D, f);
@@ -305,3 +342,4 @@ int luaU_dump (lua_State *L, const Proto *f, lua_Writer w, void *data,
   return D.status;
 }
 
+#endif

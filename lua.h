@@ -55,6 +55,10 @@
 
 typedef struct lua_State lua_State;
 
+#if defined(GRIT_POWER_UNDUMPHOOK)
+typedef int (*lua_UndumpHook) (const char* p, size_t n);
+#endif
+
 
 /*
 ** basic types
@@ -70,8 +74,19 @@ typedef struct lua_State lua_State;
 #define LUA_TFUNCTION		6
 #define LUA_TUSERDATA		7
 #define LUA_TTHREAD		8
+#define LUA_TVECTOR		9
+#define LUA_TMATRIX		10
 
-#define LUA_NUMTYPES		9
+#define LUA_NUMTYPES		11
+
+/*
+** vector variants exposed in the library to simplify the internal/external
+** translation between vector-types. (gritLua compatibility)
+*/
+#define LUA_VVECTOR2 (LUA_TVECTOR | (0 << 4))
+#define LUA_VVECTOR3 (LUA_TVECTOR | (1 << 4))
+#define LUA_VVECTOR4 (LUA_TVECTOR | (2 << 4))
+#define LUA_VQUAT    (LUA_TVECTOR | (3 << 4))
 
 
 
@@ -286,6 +301,70 @@ LUA_API void  (lua_rawsetp) (lua_State *L, int idx, const void *p);
 LUA_API int   (lua_setmetatable) (lua_State *L, int objindex);
 LUA_API int   (lua_setiuservalue) (lua_State *L, int idx, int n);
 
+/*
+** extended API
+*/
+#if defined(GRIT_POWER_WOW)
+#define LUA_TTEMPTY 0
+#define LUA_TTARRAY 1
+#define LUA_TTHASH  2
+#define LUA_TTMIXED 3
+
+LUA_API lua_Unsigned (lua_wipetable) (lua_State *L, int idx);
+LUA_API lua_Unsigned (lua_clonetable) (lua_State *L, int fromidx, int toidx);
+LUA_API void  (lua_filltable) (lua_State *L, int narr, int fillidx);
+LUA_API lua_Unsigned (lua_compacttable) (lua_State *L, int idx);
+LUA_API int   (lua_tabletype) (lua_State *L, int idx);
+#endif
+
+#if defined(GRIT_POWER_READONLY)
+LUA_API int   (lua_isreadonly) (lua_State *L, int idx);
+LUA_API void  (lua_setreadonly) (lua_State *L, int idx, int value);
+#endif
+
+#if defined(GRIT_POWER_BUDGET)
+typedef void (*lua_Budget) (lua_State *L, void *ud);
+
+LUA_API void  (lua_setbudget) (lua_State *L, lua_Budget f, void *ud, int steps);
+#endif
+
+#if defined(GRIT_POWER_FASTCALL)
+enum {
+  LUA_FASTABS, LUA_FASTFLOOR, LUA_FASTCEIL, LUA_FASTSQRT, LUA_FASTMIN, LUA_FASTMAX,
+  LUA_FASTSIN, LUA_FASTCOS, LUA_FASTCLAMP, LUA_FASTTYPE, LUA_FASTRAWEQUAL, LUA_FASTRAWGET,
+  LUA_FASTSTRLEN, LUA_FASTSTRBYTE, LUA_FASTVEC2, LUA_FASTVEC3, LUA_FASTVEC4,
+  LUA_FASTLENGTH, LUA_FASTDISTANCE, LUA_FASTDOT, LUA_NUMFAST
+};
+
+LUA_API void  (lua_setfastcall) (lua_State *L, int id, lua_CFunction f);
+#endif
+
+#if defined(GRIT_POWER_GCPACE)
+typedef int (*lua_GCPace) (void *ud);
+
+LUA_API int   (lua_gcpace) (lua_State *L, lua_GCPace done, void *ud);
+#endif
+
+#if defined(GRIT_POWER_ALLOWANCE)
+typedef size_t (*lua_Allowance) (void *ud);
+
+LUA_API void  (lua_setallowance) (lua_State *L, lua_Allowance f);
+LUA_API int   (lua_allows) (lua_State *L, size_t size);
+#endif
+
+/*
+** string blob API
+*/
+#if defined(GRIT_POWER_BLOB)
+/* Returns 1 if the value at the given index is a blob variant */
+LUA_API int (lua_isstringblob) (lua_State *L, int idx);
+
+/* Converts the string at the given index to a (C-)string blob. */
+LUA_API char *(lua_tostringblob) (lua_State *L, int idx, size_t *len);
+
+/* Pushes the string pointed to by s with size len onto the stack as a blob variant. */
+LUA_API char *(lua_pushblob) (lua_State *L, size_t len);
+#endif
 
 /*
 ** 'load' and 'call' functions (load and run Lua code)
@@ -403,6 +482,8 @@ LUA_API void (lua_closeslot) (lua_State *L, int idx);
 
 #define lua_isfunction(L,n)	(lua_type(L, (n)) == LUA_TFUNCTION)
 #define lua_istable(L,n)	(lua_type(L, (n)) == LUA_TTABLE)
+#define lua_ismatrix_t(L, n) (lua_type(L, (n)) == LUA_TMATRIX)
+#define lua_isvector_t(L, n) (lua_type(L, (n)) == LUA_TVECTOR)
 #define lua_islightuserdata(L,n)	(lua_type(L, (n)) == LUA_TLIGHTUSERDATA)
 #define lua_isnil(L,n)		(lua_type(L, (n)) == LUA_TNIL)
 #define lua_isboolean(L,n)	(lua_type(L, (n)) == LUA_TBOOLEAN)
@@ -456,6 +537,10 @@ LUA_API void (lua_closeslot) (lua_State *L, int idx);
 #define LUA_HOOKLINE	2
 #define LUA_HOOKCOUNT	3
 #define LUA_HOOKTAILCALL 4
+#if defined(GRIT_POWER_COHOOK)
+#define LUA_HOOKCOENTER 5
+#define LUA_HOOKCOEXIT 6
+#endif
 
 
 /*
@@ -465,6 +550,10 @@ LUA_API void (lua_closeslot) (lua_State *L, int idx);
 #define LUA_MASKRET	(1 << LUA_HOOKRET)
 #define LUA_MASKLINE	(1 << LUA_HOOKLINE)
 #define LUA_MASKCOUNT	(1 << LUA_HOOKCOUNT)
+#if defined(GRIT_POWER_COHOOK)
+#define LUA_MASKCOENTER	(1 << LUA_HOOKCOENTER)
+#define LUA_MASKCOEXIT	(1 << LUA_HOOKCOEXIT)
+#endif
 
 
 LUA_API int (lua_getstack) (lua_State *L, int level, lua_Debug *ar);
@@ -482,6 +571,11 @@ LUA_API void (lua_sethook) (lua_State *L, lua_Hook func, int mask, int count);
 LUA_API lua_Hook (lua_gethook) (lua_State *L);
 LUA_API int (lua_gethookmask) (lua_State *L);
 LUA_API int (lua_gethookcount) (lua_State *L);
+#if defined(GRIT_POWER_CHECKHOOK) || defined(GRIT_POWER_BUDGET)
+LUA_API void (lua_checkhook) (lua_State *L, int steps);
+#else
+#define lua_checkhook(L,steps)	((void)(L), (void)(steps))
+#endif
 
 
 struct lua_Debug {
@@ -506,7 +600,68 @@ struct lua_Debug {
   struct CallInfo *i_ci;  /* active function */
 };
 
+#if defined(GRIT_POWER_GAMELUA)
+/*
+** GameLua: internal dbg
+*/
+
+LUA_API int lua_toprotos (lua_State* L, int idx);
+#endif
+
+#if defined(LUA_SANDBOX)
+#define LUA_OPAQUEID_FMT "%016" LUA_INTEGER_FRMLEN "x"
+
+/* get or create a unique identifier for the value at the given index */
+LUA_API lua_Integer lua_opaqueid(lua_State *L, int idx);
+#endif
+
 /* }====================================================================== */
+
+
+/*
+** {==============================================================
+** Vector API
+** ===============================================================
+*/
+
+/* lua_type that does not sanitize vector/matrix values (@TypeCompat) */
+#if defined(LUAGLM_COMPAT_5_4)
+LUA_API int (lua_rawtype) (lua_State *L, int idx);
+#else
+#define lua_rawtype(L, I) lua_type((L), (I))
+#endif
+
+LUA_API int (lua_isvector) (lua_State *L, int idx);
+LUA_API int (lua_isquat) (lua_State *L, int idx);
+LUA_API int (lua_ismatrix) (lua_State *L, int idx);
+
+LUA_API int (lua_isvec2) (lua_State *L, int idx);
+LUA_API int (lua_isvec3) (lua_State *L, int idx);
+LUA_API int (lua_isvec4) (lua_State *L, int idx);
+LUA_API int (lua_ismat2) (lua_State *L, int idx);
+LUA_API int (lua_ismat3) (lua_State *L, int idx);
+LUA_API int (lua_ismat4) (lua_State *L, int idx);
+
+LUA_API int (lua_tovec2) (lua_State *L, int idx, lua_vec2 v2);
+LUA_API int (lua_tovec3) (lua_State *L, int idx, lua_vec3 v3);
+LUA_API int (lua_tovec4) (lua_State *L, int idx, lua_vec4 v4);
+LUA_API int (lua_toquat) (lua_State *L, int idx, lua_versor q);
+LUA_API int (lua_tomat2) (lua_State *L, int idx, lua_mat2 m2);
+LUA_API int (lua_tomat3) (lua_State *L, int idx, lua_mat3 m3);
+LUA_API int (lua_tomat4) (lua_State *L, int idx, lua_mat4 m4);
+
+LUA_API void (lua_pushvec2) (lua_State *L, const lua_vec2 v2);
+LUA_API void (lua_pushvec3) (lua_State *L, const lua_vec3 v3);
+LUA_API void (lua_pushvec4) (lua_State *L, const lua_vec4 v4);
+LUA_API void (lua_pushquat) (lua_State *L, const lua_versor q);
+LUA_API void (lua_pushmat2) (lua_State *L, const lua_mat2 m2);
+LUA_API void (lua_pushmat3) (lua_State *L, const lua_mat3 m3);
+LUA_API void (lua_pushmat4) (lua_State *L, const lua_mat4 m4);
+
+LUA_API int  (lua_tovector) (lua_State *L, int idx, float *v);
+LUA_API void (lua_pushvector) (lua_State *L, const float *v, int length);
+
+/* }============================================================ */
 
 
 #define LUAI_TOSTRAUX(x)	#x
@@ -516,11 +671,18 @@ struct lua_Debug {
 #define LUA_VERSION_MINOR	LUAI_TOSTR(LUA_VERSION_MINOR_N)
 #define LUA_VERSION_RELEASE	LUAI_TOSTR(LUA_VERSION_RELEASE_N)
 
-#define LUA_VERSION	"Lua " LUA_VERSION_MAJOR "." LUA_VERSION_MINOR
+#define LUA_VERSION	"LuaGLM " LUA_VERSION_MAJOR "." LUA_VERSION_MINOR
 #define LUA_RELEASE	LUA_VERSION "." LUA_VERSION_RELEASE
 
 
 /******************************************************************************
+* LuaGLM
+* Copyright (C) 2025 - gottfriedleibniz
+\******************************************************************************
+* cglm
+* Copyright (C) 2015 - Recep Aslantas <info@recp.me>
+\******************************************************************************
+* Lua
 * Copyright (C) 1994-2026 Lua.org, PUC-Rio.
 *
 * Permission is hereby granted, free of charge, to any person obtaining

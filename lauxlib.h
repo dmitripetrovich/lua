@@ -81,6 +81,16 @@ LUALIB_API int (luaL_checkoption) (lua_State *L, int arg, const char *def,
 LUALIB_API int (luaL_fileresult) (lua_State *L, int stat, const char *fname);
 LUALIB_API int (luaL_execresult) (lua_State *L, int stat);
 
+/* grit API */
+LUA_API void (luaL_checkvec2) (lua_State *L, int idx, lua_vec2 v2);
+LUA_API void (luaL_checkvec3) (lua_State *L, int idx, lua_vec3 v3);
+LUA_API void (luaL_checkvec4) (lua_State *L, int idx, lua_vec4 v4);
+LUA_API void (luaL_checkquat) (lua_State *L, int idx, lua_versor q);
+
+LUA_API void (luaL_checkmat2) (lua_State *L, int idx, lua_mat2 m2);
+LUA_API void (luaL_checkmat3) (lua_State *L, int idx, lua_mat3 m3);
+LUA_API void (luaL_checkmat4) (lua_State *L, int idx, lua_mat4 m4);
+
 LUALIB_API void *(luaL_alloc) (void *ud, void *ptr, size_t osize,
                                                     size_t nsize);
 
@@ -118,6 +128,20 @@ LUALIB_API int (luaL_getsubtable) (lua_State *L, int idx, const char *fname);
 
 LUALIB_API void (luaL_traceback) (lua_State *L, lua_State *L1,
                                   const char *msg, int level);
+
+/*
+** luaL_hooksteps charges 'n' steps of a long loop to the hook/budget once
+** every LUAL_HOOKSTEPS of them; '*steps' (a size_t) accumulates them.
+*/
+#if defined(GRIT_POWER_CHECKHOOK) || defined(GRIT_POWER_BUDGET)
+LUALIB_API void (luaL_checkhook) (lua_State *L, lua_Unsigned steps);
+#define luaL_checkhook(L,steps)	(luaL_checkhook)(L, (lua_Unsigned)(steps))
+#define LUAL_HOOKSTEPS	1024
+#define luaL_hooksteps(L,steps,n)	((*(steps) += (n)) >= LUAL_HOOKSTEPS ? (luaL_checkhook(L, *(steps)), *(steps) = 0, (void)0) : (void)0)
+#else
+#define luaL_checkhook(L,steps)	((void)(L), (void)(steps))
+#define luaL_hooksteps(L,steps,n)	((void)(L), (void)(steps), (void)(n))
+#endif
 
 LUALIB_API void (luaL_requiref) (lua_State *L, const char *modname,
                                  lua_CFunction openf, int glb);
