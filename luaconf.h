@@ -810,7 +810,7 @@
 /* #define GRIT_POWER_COMPOUND */          /* += -= *= /= <<= >>= &= |= ^= */
 /* #define GRIT_POWER_INTABLE */           /* 'a, b in t' assigns t.a and t.b */
 /* #define GRIT_POWER_TABINIT */           /* '{ .x = 1 }' table field initialisers */
-/* #define GRIT_POWER_SAFENAV */           /* 'a?.b' and 'a?:m()' stop at nil */
+/* #define GRIT_POWER_SAFENAV */           /* 'a?.b' and 'a?:m()' stop at nil or false */
 /* #define GRIT_POWER_IFEXPR */            /* 'if c then a else b' as an expression */
 /* #define GRIT_POWER_LAMBDA */            /* '|x| x + 1' short functions */
 /* #define GRIT_POWER_LITERAL */           /* 0b101 binary and 1.5f float literals */
@@ -844,6 +844,7 @@
 /* #define GRIT_POWER_STRBUF */            /* string.buffer string builder */
 /* #define GRIT_POWER_STDEXT */            /* startswith, endswith, math.sign, math.lerp */
 /* #define GRIT_POWER_FINDSPLIT */         /* string.split and table.find */
+/* #define GRIT_POWER_TABLEX */            /* table.keys, values, count, map, filter, reduce, any, all, slice, reverse, merge, equal, deepcopy */
 /* #define GRIT_POWER_EACH */              /* each() iterator */
 /* #define GRIT_POWER_INSPECT */           /* inspect() readable text of any value (luaL_inspect) */
 /* #define GRIT_POWER_WOW */               /* strtrim, strsplit, table.wipe, ... */

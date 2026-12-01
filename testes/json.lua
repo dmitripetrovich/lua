@@ -119,6 +119,27 @@ do
 end
 
 
+print("testing json nesting")
+
+do
+  local deep, cur = {}, nil
+  cur = deep
+  for _ = 1, 40 do cur.n = {}; cur = cur.n end
+  local cycle = {}
+  cycle.self = cycle
+  assert(fails(json.encode, deep))
+  assert(json.getoption("nesting") == false)
+  local text = json.encode(deep, { nesting = true })
+  assert(select(2, text:gsub('{"n":', "")) == 32 and text:find("null", 1, true))
+  assert(json.encode(cycle, { nesting = true }):find("null", 1, true))
+  json.setoption("nesting", true)
+  assert(json.getoption("nesting") == true)
+  assert(json.encode(deep) == text)
+  json.setoption("nesting", false)
+  assert(fails(json.encode, cycle))
+end
+
+
 print("testing json options")
 
 assert(fails(json.setoption, "indent_char", 10))

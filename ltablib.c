@@ -541,6 +541,378 @@ static int tisfrozen (lua_State *L) {
 /* }====================================================== */
 
 
+#if defined(GRIT_POWER_TABLEX)
+/*
+** {======================================================
+** Table helpers. They read and write raw; sequences run from 1 to the
+** raw length; callbacks cannot yield (as with 'table.sort').
+** =======================================================
+*/
+
+#define TABLEX_MAXDEPTH	200
+
+
+static lua_Integer rawn (lua_State *L, int arg) {
+  luaL_checktype(L, arg, LUA_TTABLE);
+  return l_castU2S(lua_rawlen(L, arg));
+}
+
+
+static int sizehint (lua_Integer n) {
+  return (n > 0 && n < INT_MAX) ? (int)n : 0;
+}
+
+
+/* a position relative to the end, as in 'string.sub' */
+static lua_Integer posrelat (lua_Integer pos, lua_Integer n) {
+  if (pos >= 0)
+    return pos;
+  else if (pos < -n)
+    return 0;
+  else
+    return n + pos + 1;
+}
+
+
+/* pushes t[i] and then fn(t[i], i) */
+static void callitem (lua_State *L, int fn, int t, lua_Integer i) {
+  lua_rawgeti(L, t, i);
+  lua_pushvalue(L, fn);
+  lua_pushvalue(L, -2);
+  lua_pushinteger(L, i);
+  lua_call(L, 2, 1);
+}
+
+
+static int tkeys (lua_State *L) {
+  lua_Integer n = 0;
+  size_t steps = 0;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_settop(L, 1);
+  lua_newtable(L);
+  lua_pushnil(L);
+  while (lua_next(L, 1)) {
+    luaL_hooksteps(L, &steps, 1);
+    lua_pop(L, 1);
+    lua_pushvalue(L, -1);
+    lua_rawseti(L, 2, ++n);
+  }
+  return 1;
+}
+
+
+static int tvalues (lua_State *L) {
+  lua_Integer n = 0;
+  size_t steps = 0;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_settop(L, 1);
+  lua_newtable(L);
+  lua_pushnil(L);
+  while (lua_next(L, 1)) {
+    luaL_hooksteps(L, &steps, 1);
+    lua_rawseti(L, 2, ++n);
+  }
+  return 1;
+}
+
+
+static int tcount (lua_State *L) {
+  lua_Integer n = 0;
+  size_t steps = 0;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_settop(L, 1);
+  lua_pushnil(L);
+  while (lua_next(L, 1)) {
+    luaL_hooksteps(L, &steps, 1);
+    lua_pop(L, 1);
+    n++;
+  }
+  lua_pushinteger(L, n);
+  return 1;
+}
+
+
+static int tmap (lua_State *L) {
+  lua_Integer i, n = rawn(L, 1);
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  lua_settop(L, 2);
+  lua_createtable(L, sizehint(n), 0);
+  for (i = 1; i <= n; i++) {
+    callitem(L, 2, 1, i);
+    lua_rawseti(L, 3, i);
+    lua_pop(L, 1);
+  }
+  return 1;
+}
+
+
+static int tfilter (lua_State *L) {
+  lua_Integer i, j = 0, n = rawn(L, 1);
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  lua_settop(L, 2);
+  lua_newtable(L);
+  for (i = 1; i <= n; i++) {
+    callitem(L, 2, 1, i);
+    if (lua_toboolean(L, -1)) {
+      lua_pop(L, 1);
+      lua_rawseti(L, 3, ++j);
+    }
+    else
+      lua_pop(L, 2);
+  }
+  return 1;
+}
+
+
+static int treduce (lua_State *L) {
+  lua_Integer i = 1, n = rawn(L, 1);
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  if (lua_gettop(L) < 3) {  /* no initial value: start from t[1] */
+    luaL_argcheck(L, n > 0, 1, "empty table and no initial value");
+    lua_settop(L, 2);
+    lua_rawgeti(L, 1, 1);
+    i = 2;
+  }
+  lua_settop(L, 3);  /* the accumulator */
+  for (; i <= n; i++) {
+    lua_pushvalue(L, 2);
+    lua_pushvalue(L, 3);
+    lua_rawgeti(L, 1, i);
+    lua_pushinteger(L, i);
+    lua_call(L, 3, 1);
+    lua_replace(L, 3);
+  }
+  return 1;
+}
+
+
+/* 'table.any' (want = 1) and 'table.all' (want = 0) */
+static int anyall (lua_State *L, int want) {
+  lua_Integer i, n = rawn(L, 1);
+  int hasfn = !lua_isnoneornil(L, 2);
+  size_t steps = 0;
+  if (hasfn)
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+  lua_settop(L, 2);
+  for (i = 1; i <= n; i++) {
+    int truth;
+    if (hasfn) {
+      callitem(L, 2, 1, i);
+      truth = lua_toboolean(L, -1);
+      lua_pop(L, 2);
+    }
+    else {
+      luaL_hooksteps(L, &steps, 1);
+      lua_rawgeti(L, 1, i);
+      truth = lua_toboolean(L, -1);
+      lua_pop(L, 1);
+    }
+    if (truth == want) {
+      lua_pushboolean(L, want);
+      return 1;
+    }
+  }
+  lua_pushboolean(L, !want);
+  return 1;
+}
+
+
+static int tany (lua_State *L) {
+  return anyall(L, 1);
+}
+
+
+static int tall (lua_State *L) {
+  return anyall(L, 0);
+}
+
+
+static int tslice (lua_State *L) {
+  lua_Integer n = rawn(L, 1);
+  lua_Integer i = posrelat(luaL_optinteger(L, 2, 1), n);
+  lua_Integer j = posrelat(luaL_optinteger(L, 3, -1), n);
+  lua_Integer k;
+  size_t steps = 0;
+  if (i < 1)
+    i = 1;
+  if (j > n)
+    j = n;
+  lua_createtable(L, (i <= j) ? sizehint(j - i + 1) : 0, 0);
+  for (k = i; k <= j; k++) {
+    luaL_hooksteps(L, &steps, 1);
+    lua_rawgeti(L, 1, k);
+    lua_rawseti(L, -2, k - i + 1);
+  }
+  return 1;
+}
+
+
+static int treverse (lua_State *L) {
+  lua_Integer n = rawn(L, 1);
+  lua_Integer i = posrelat(luaL_optinteger(L, 2, 1), n);
+  lua_Integer j = posrelat(luaL_optinteger(L, 3, -1), n);
+  size_t steps = 0;
+  checkwritable(L, 1);
+  if (i < 1)
+    i = 1;
+  if (j > n)
+    j = n;
+  for (; i < j; i++, j--) {
+    luaL_hooksteps(L, &steps, 1);
+    lua_rawgeti(L, 1, i);
+    lua_rawgeti(L, 1, j);
+    lua_rawseti(L, 1, i);
+    lua_rawseti(L, 1, j);
+  }
+  lua_settop(L, 1);
+  return 1;
+}
+
+
+static int tmerge (lua_State *L) {
+  int i, top = lua_gettop(L);
+  size_t steps = 0;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  checkwritable(L, 1);
+  for (i = 2; i <= top; i++) {
+    if (lua_isnil(L, i))
+      continue;
+    luaL_checktype(L, i, LUA_TTABLE);
+    lua_pushnil(L);
+    while (lua_next(L, i)) {
+      luaL_hooksteps(L, &steps, 1);
+      lua_pushvalue(L, -2);
+      lua_insert(L, -2);
+      lua_rawset(L, 1);
+    }
+  }
+  lua_settop(L, 1);
+  return 1;
+}
+
+
+/*
+** Are the tables at 'a' and 'b' equal? 'seen' maps each table of 'a' to
+** the set of tables of 'b' it is being compared with, so cycles end.
+*/
+static int auxequal (lua_State *L, int a, int b, int deep, int seen, int level, size_t *steps) {
+  lua_Integer na = 0, nb = 0;
+  int equal = 1;
+  if (lua_rawequal(L, a, b))
+    return 1;
+  if (level >= TABLEX_MAXDEPTH)
+    luaL_error(L, "tables too deeply nested");
+  luaL_checkstack(L, 8, "tables too deeply nested");
+  if (deep) {
+    lua_pushvalue(L, a);
+    if (lua_rawget(L, seen) != LUA_TTABLE) {
+      lua_pop(L, 1);
+      lua_newtable(L);
+      lua_pushvalue(L, a);
+      lua_pushvalue(L, -2);
+      lua_rawset(L, seen);
+    }
+    lua_pushvalue(L, b);
+    if (lua_rawget(L, -2) != LUA_TNIL) {  /* already being compared */
+      lua_pop(L, 2);
+      return 1;
+    }
+    lua_pushvalue(L, b);
+    lua_pushboolean(L, 1);
+    lua_rawset(L, -4);
+    lua_pop(L, 2);
+  }
+  lua_pushnil(L);
+  while (equal && lua_next(L, a)) {
+    int v = lua_gettop(L);
+    luaL_hooksteps(L, steps, 1);
+    na++;
+    lua_pushvalue(L, v - 1);
+    lua_rawget(L, b);
+    if (deep && lua_type(L, v) == LUA_TTABLE && lua_type(L, v + 1) == LUA_TTABLE)
+      equal = auxequal(L, v, v + 1, deep, seen, level + 1, steps);
+    else
+      equal = lua_rawequal(L, v, v + 1);
+    lua_pop(L, 2);
+  }
+  if (!equal) {
+    lua_pop(L, 1);  /* the key 'lua_next' left */
+    return 0;
+  }
+  lua_pushnil(L);
+  while (lua_next(L, b)) {
+    luaL_hooksteps(L, steps, 1);
+    lua_pop(L, 1);
+    if (++nb > na) {
+      lua_pop(L, 1);
+      return 0;
+    }
+  }
+  return na == nb;
+}
+
+
+static int tequal (lua_State *L) {
+  size_t steps = 0;
+  int deep = lua_toboolean(L, 3);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  luaL_checktype(L, 2, LUA_TTABLE);
+  lua_settop(L, 2);
+  lua_newtable(L);
+  lua_pushboolean(L, auxequal(L, 1, 2, deep, 3, 0, &steps));
+  return 1;
+}
+
+
+/* pushes a copy of the table at 'src'; 'copies' maps tables to theirs */
+static void auxcopy (lua_State *L, int src, int copies, int level, size_t *steps) {
+  int dst;
+  src = lua_absindex(L, src);
+  luaL_checkstack(L, 8, "table too deeply nested");
+  lua_pushvalue(L, src);
+  if (lua_rawget(L, copies) == LUA_TTABLE)
+    return;
+  lua_pop(L, 1);
+  if (level >= TABLEX_MAXDEPTH)
+    luaL_error(L, "table too deeply nested");
+  lua_createtable(L, sizehint(l_castU2S(lua_rawlen(L, src))), 0);
+  dst = lua_gettop(L);
+  lua_pushvalue(L, src);
+  lua_pushvalue(L, dst);
+  lua_rawset(L, copies);
+  lua_pushnil(L);
+  while (lua_next(L, src)) {
+    int k = lua_gettop(L) - 1;
+    luaL_hooksteps(L, steps, 1);
+    if (lua_type(L, k) == LUA_TTABLE)
+      auxcopy(L, k, copies, level + 1, steps);
+    else
+      lua_pushvalue(L, k);
+    if (lua_type(L, k + 1) == LUA_TTABLE)
+      auxcopy(L, k + 1, copies, level + 1, steps);
+    else
+      lua_pushvalue(L, k + 1);
+    lua_rawset(L, dst);
+    lua_pop(L, 1);  /* the value; the key stays for 'lua_next' */
+  }
+  if (lua_getmetatable(L, src))
+    lua_setmetatable(L, dst);
+}
+
+
+static int tdeepcopy (lua_State *L) {
+  size_t steps = 0;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_settop(L, 1);
+  lua_newtable(L);
+  auxcopy(L, 1, 2, 0, &steps);
+  return 1;
+}
+
+/* }====================================================== */
+#endif
+
+
 static const luaL_Reg tab_funcs[] = {
   {"concat", tconcat},
   {"create", tcreate},
@@ -564,6 +936,21 @@ static const luaL_Reg tab_funcs[] = {
 #endif
 #if defined(GRIT_POWER_FINDSPLIT)
   {"find", tfind},
+#endif
+#if defined(GRIT_POWER_TABLEX)
+  {"keys", tkeys},
+  {"values", tvalues},
+  {"count", tcount},
+  {"map", tmap},
+  {"filter", tfilter},
+  {"reduce", treduce},
+  {"any", tany},
+  {"all", tall},
+  {"slice", tslice},
+  {"reverse", treverse},
+  {"merge", tmerge},
+  {"equal", tequal},
+  {"deepcopy", tdeepcopy},
 #endif
   {NULL, NULL}
 };

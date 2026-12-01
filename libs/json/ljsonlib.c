@@ -1015,7 +1015,7 @@ static lua_Integer json_option (lua_State *L, int idx) {
 
 static int isflagoption (lua_Integer opt) {
   switch (opt) {
-    case JSON_PRETTY_PRINT: case JSON_SORT_KEYS: case JSON_LUA_NULL: case JSON_UNSIGNED_INTEGERS: case JSON_NAN_AND_INF: case JSON_ENCODE_INT32: case JSON_LUA_DTOA: case JSON_LUA_GRISU: case JSON_ENCODER_ARRAY_VECTOR: case JSON_ARRAY_SINGLE_LINE: case JSON_ARRAY_EMPTY: case JSON_ARRAY_WITH_HOLES:
+    case JSON_PRETTY_PRINT: case JSON_SORT_KEYS: case JSON_LUA_NULL: case JSON_NESTING_NULL: case JSON_UNSIGNED_INTEGERS: case JSON_NAN_AND_INF: case JSON_ENCODE_INT32: case JSON_LUA_DTOA: case JSON_LUA_GRISU: case JSON_ENCODER_ARRAY_VECTOR: case JSON_ARRAY_SINGLE_LINE: case JSON_ARRAY_EMPTY: case JSON_ARRAY_WITH_HOLES:
       return 1;
     default:
       return 0;

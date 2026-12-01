@@ -199,27 +199,31 @@ dofile('bitwise.lua')
 assert(dofile('verybig.lua', true) == 10); collectgarbage()
 dofile('files.lua')
 
--- LuaGLM extensions
 dofile('ext.lua')
-if package.preload.json then   -- json and msgpack libraries (GRIT_POWER_LIBS)
+if package.preload.json then
   dofile('json.lua')
   dofile('msgpack.lua')
 else
   Message("\n >>> json and msgpack not compiled: skipping json.lua and msgpack.lua <<<\n")
 end
-if package.preload.task then   -- task library (GRIT_POWER_TASK)
+if package.preload.task then
   dofile('task.lua')
 else
   Message("\n >>> task library not compiled: skipping task.lua <<<\n")
 end
-if rawget(_G, "inspect") then   -- inspect() (GRIT_POWER_INSPECT)
+if rawget(_G, "inspect") then
   dofile('inspect.lua')
 else
   Message("\n >>> inspect not compiled: skipping inspect.lua <<<\n")
 end
+if table.deepcopy then
+  dofile('tablex.lua')
+else
+  Message("\n >>> table helpers not compiled: skipping tablex.lua <<<\n")
+end
 dofile('readonly.lua')
 dofile('lglm.lua')
-if load("defer end") then   -- 'defer' statement (GRIT_POWER_DEFER)
+if load("defer end") then 
   dofile('defer.lua')
 else
   Message("\n >>> defer statement not compiled: skipping defer.lua <<<\n")
@@ -244,8 +248,7 @@ assert(debug == nil)
 
 local debug = require "debug"
 
-print(string.format("%d-bit integers, %d-bit floats",
-        string.packsize("j") * 8, string.packsize("n") * 8))
+print(string.format("%d-bit integers, %d-bit floats", string.packsize("j") * 8, string.packsize("n") * 8))
 
 debug.sethook(function (a) assert(type(a) == 'string') end, "cr")
 
@@ -305,8 +308,7 @@ if not usertests then
   local diff = (clocktime - lasttime) / lasttime
   local tolerance = 0.05    -- 5%
   if (diff >= tolerance or diff <= -tolerance) then
-    warn(format("#time difference from previous test: %+.1f%%",
-                  diff * 100))
+    warn(format("#time difference from previous test: %+.1f%%", diff * 100))
   end
   assert(open(fname, "w")):write(clocktime):close()
 end
