@@ -49,9 +49,14 @@ do
 end
 
 
+-- binary chunks: 'load' refuses them under LUA_NO_BYTECODE
+local binchunks = pcall(function ()
+  assert(load(string.dump(function () end)))
+end)
+
 --  bug in 5.4.4-5.4.6: activelines in vararg functions
 --  without debug information
-do
+if binchunks then
   local func = load(string.dump(load("print(10)"), true))
   local actl = debug.getinfo(func, "L").activelines
   assert(#actl == 0)   -- no line info
@@ -969,6 +974,13 @@ do
 
 end
 
+
+if not binchunks then
+  (Message or print)
+    ('\n >>> binary chunks not available: skipping tests for stripped code <<<\n')
+  print"OK"
+  return
+end
 
 print("testing debug functions on chunk without debug info")
 local prog = [[-- program to be loaded without debug information (strip)

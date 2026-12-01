@@ -53,7 +53,8 @@ assert(not e and m:find("'newindex'"))
 
 f, X = nil
 
-coroutine.yield'b'
+-- (all.lua runs this file as a coroutine)
+if coroutine.isyieldable() then coroutine.yield'b' end
 
 if 2^32 == 0 then   -- (small integers) {   
 

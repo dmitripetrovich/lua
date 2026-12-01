@@ -5,21 +5,21 @@
 #include <string.h>
 #include <limits.h>
 
-#if defined(LUA_COMPILED_AS_HPP)
-extern "C++" {
+#if defined(__cplusplus) && !defined(LUA_COMPILED_AS_HPP)
+extern "C" {
 #endif
 
-#include <lua.h>
-#include <luaconf.h>
-#include <lauxlib.h>
-#include <lgrit_lib.h>
+#include "lua.h"
+#include "luaconf.h"
+#include "lauxlib.h"
+#include "lgrit_lib.h"
 
-#if defined(LUA_COMPILED_AS_HPP)
+#if defined(__cplusplus) && !defined(LUA_COMPILED_AS_HPP)
 }
 #endif
 
 #include "lmsgpack.h"
-#include "../lcodec.h"
+#include "lcodec.h"
 
 #if LUA_VERSION_NUM < 504
   #error unsupported Lua version
@@ -69,6 +69,7 @@ extern "C++" {
 #define LUA_MSGPACK_META_MTYPE "__ext"
 #define LUA_MSGPACK_META_ENCODE "__pack"
 #define LUA_MSGPACK_META_DECODE "__unpack"
+#define LUA_MSGPACK_EXT_OBJECT "msgpack.ext"
 
 #define LUA_MSGPACK_USERDATA "LUA_MSGPACK"
 
@@ -435,6 +436,25 @@ static int mp_encode_ext_metatable (mp_encoder *e, int idx, int8_t ext_id, int8_
   return luaL_error(L, "invalid encoder result from encoder <%d>", mp_cast(int, ext_id));
 }
 
+static int mp_isextobject (lua_State *L, int idx) {
+  int same = 0;
+  if (lua_getmetatable(L, idx)) {
+    luaL_getmetatable(L, LUA_MSGPACK_EXT_OBJECT);
+    same = lua_rawequal(L, -1, -2);
+    lua_pop(L, 2);
+  }
+  return same;
+}
+
+static void mp_pushextobject (lua_State *L, lua_Integer type, const char *s, size_t len) {
+  lua_createtable(L, 0, 2);
+  lua_pushinteger(L, type);
+  lua_setfield(L, -2, "type");
+  lua_pushlstring(L, s, len);
+  lua_setfield(L, -2, "data");
+  luaL_setmetatable(L, LUA_MSGPACK_EXT_OBJECT);
+}
+
 static lua_Integer mp_ext_type (lua_State *L, int idx) {
   lua_Integer type = EXT_INVALID;
   if (luaL_getmetafield(L, idx, LUA_MSGPACK_META_MTYPE) != LUA_TNIL) {
@@ -593,11 +613,37 @@ static void mp_encode_table (mp_encoder *e, int idx, int level) {
     mp_encode_map(e, idx, level, pairs);
 }
 
+static void mp_encode_extobject (mp_encoder *e, int idx) {
+  lua_State *L = e->L;
+  int isint = 0;
+  lua_Integer type;
+  size_t len = 0;
+  const char *s;
+  mp_checkstack(L, 2);
+  lua_getfield(L, idx, "type");
+  type = lua_tointegerx(L, -1, &isint);
+  lua_getfield(L, idx, "data");
+  s = lua_tolstring(L, -1, &len);
+  if (!isint || !LUA_MSGPACK_EXT_VALID(type) || lua_type(L, -1) != LUA_TSTRING)
+    luaL_error(L, "invalid msgpack.ext object");
+  mp_write_ext(e, s, len, mp_cast(int8_t, type));
+  lua_pop(L, 2);
+}
+
 static void mp_encode_extended_table (mp_encoder *e, int idx, int level) {
-  lua_Integer type = mp_ext_type(e->L, idx);
+  lua_Integer type;
+  if (mp_isextobject(e->L, idx)) {
+    mp_encode_extobject(e, idx);
+    return;
+  }
+  type = mp_ext_type(e->L, idx);
   if (type != EXT_INVALID) {
-    if (!mp_encode_registered_ext_type(e, idx, mp_cast(int8_t, type)))
-      luaL_error(e->L, "msgpack extension type: not registered!");
+    if (!mp_encode_registered_ext_type(e, idx, mp_cast(int8_t, type))) {
+      if ((e->flags & MP_IGNORE_INVALID))
+        lmsgpack_write_nil(e->w);
+      else
+        luaL_error(e->L, "msgpack extension type: not registered!");
+    }
   }
   else if (mp_encode_ext_metatable(e, idx, 0, 0)) {
   }
@@ -729,7 +775,7 @@ static void mp_decode_ext (lua_State *L, const lmsgpack_Value *o) {
   }
   else {
     lua_pop(L, 2);
-    lua_pushlstring(L, o->via.ext.ptr, o->via.ext.size);
+    mp_pushextobject(L, mp_cast(lua_Integer, o->via.ext.type), o->via.ext.ptr, o->via.ext.size);
   }
 }
 
@@ -769,6 +815,8 @@ static void mp_decode_map (mp_decoder *d, uint32_t size) {
       mp_replace_null(L);
     if (mp_iskey(L)) {
       mp_decode(d);
+      if (d->flags & MP_USE_SENTINEL)
+        mp_replace_null(L);
       lua_rawset(L, -3);
     }
     else {
@@ -790,10 +838,12 @@ static void mp_decode (mp_decoder *d) {
       lua_pushboolean(L, o.via.boolean);
       break;
     case LMSGPACK_POSITIVE_INTEGER: {
+#if LUA_MAXINTEGER < INT64_MAX
       if (o.via.u64 > mp_cast(lua_Unsigned, LUA_MAXINTEGER))
         lua_pushnumber(L, mp_cast(lua_Number, o.via.u64));
       else
-        lua_pushinteger(L, mp_cast(lua_Integer, o.via.u64));
+#endif
+      lua_pushinteger(L, mp_cast(lua_Integer, mp_cast(lua_Unsigned, o.via.u64)));
       break;
     }
     case LMSGPACK_NEGATIVE_INTEGER: {
@@ -1037,11 +1087,11 @@ mp_function(packer_v4, mp_pack_bytes(&e, i, lmsgpack_write_str_compat))
 mp_function(packer_bin, mp_pack_bytes(&e, i, lmsgpack_write_bin))
 mp_function(packer_parse_string, { luaL_checklstring(L, i, mp_nullptr); mp_encode_string(&e, i); })
 
-mp_function(packer_array, { luaL_checktype(L, i, LUA_TTABLE); mp_encode_array(&e, i, 1, mp_cast(size_t, lua_rawlen(L, i))); })
-mp_function(packer_map, { luaL_checktype(L, i, LUA_TTABLE); mp_encode_map(&e, i, 1, mp_count_pairs(L, i)); })
-mp_function(packer_parsed_table, { luaL_checktype(L, i, LUA_TTABLE); mp_encode_extended_table(&e, i, 1); })
-mp_function(packer_unparsed_table, { luaL_checktype(L, i, LUA_TTABLE); mp_encode_table(&e, i, 1); })
-mp_function(packer_any, mp_encode_any(&e, i, 1))
+mp_function(packer_array, { luaL_checktype(L, i, LUA_TTABLE); mp_encode_array(&e, i, 0, mp_cast(size_t, lua_rawlen(L, i))); })
+mp_function(packer_map, { luaL_checktype(L, i, LUA_TTABLE); mp_encode_map(&e, i, 0, mp_count_pairs(L, i)); })
+mp_function(packer_parsed_table, { luaL_checktype(L, i, LUA_TTABLE); mp_encode_extended_table(&e, i, 0); })
+mp_function(packer_unparsed_table, { luaL_checktype(L, i, LUA_TTABLE); mp_encode_table(&e, i, 0); })
+mp_function(packer_any, mp_encode_any(&e, i, 0))
 
 static const luaL_Reg packers[] = {
   { "nil", packer_nil, }, { "null", packer_nil, },
@@ -1118,7 +1168,8 @@ static int packed_buffer_append (lua_State *L) {
     }
     ud->committed = ud->w.len;
   }
-  return 0;
+  lua_pushvalue(L, 1);
+  return 1;
 }
 
 static int packed_encode (lua_State *L) {
@@ -1131,7 +1182,8 @@ static int packed_encode (lua_State *L) {
       mp_encode_any(&e, i, 0);
     ud->committed = ud->w.len;
   }
-  return 0;
+  lua_pushvalue(L, 1);
+  return 1;
 }
 
 static int packed_tostring (lua_State *L) {
@@ -1310,6 +1362,15 @@ static int mp_get_extension (lua_State *L) {
   mp_getregt(L, LUA_MSGPACK_REG_EXT);
   lua_pushvalue(L, 1);
   lua_rawget(L, -2);
+  return 1;
+}
+
+static int mp_new_extobject (lua_State *L) {
+  lua_Integer type = luaL_checkinteger(L, 1);
+  size_t len = 0;
+  const char *s = luaL_checklstring(L, 2, &len);
+  luaL_argcheck(L, LUA_MSGPACK_EXT_VALID(type), 1, "extension type out of range");
+  mp_pushextobject(L, type, s, len);
   return 1;
 }
 
@@ -1506,8 +1567,6 @@ static int mp_set_array (lua_State *L) {
   const lua_Integer opt = s_optsnum[luaL_checkoption(L, 1, mp_nullptr, s_opts)];
   lua_Integer flags = mp_getregi(L, LUA_MSGPACK_REG_OPTIONS, MP_DEFAULT) & ~MP_MASK_ARRAY;
   flags |= opt;
-  if ((flags & MP_ARRAY_AS_MAP) != 0)
-    flags &= ~MP_EMPTY_AS_ARRAY;
   mp_setregi(L, LUA_MSGPACK_REG_OPTIONS, flags);
   return 0;
 }
@@ -1639,6 +1698,7 @@ static const luaL_Reg msgpack_lib[] = {
   { "set_array", mp_set_array },
   { "set_integer", mp_set_integer },
   { "set_number", mp_set_number },
+  { "ext", mp_new_extobject },
   { "extend", mp_set_extension },
   { "extend_get", mp_get_extension },
   { "extend_clear", mp_clear_extension },
@@ -1653,6 +1713,8 @@ extern "C" {
 #endif
 
 LUAMOD_API int luaopen_msgpack (lua_State *L) {
+  luaL_newmetatable(L, LUA_MSGPACK_EXT_OBJECT);
+  lua_pop(L, 1);
   luaL_newlib(L, msgpack_lib);
   mp_makesafe(L, msgpack_lib);
   if (luaL_newmetatable(L, LUA_MSGPACK_USERDATA)) {

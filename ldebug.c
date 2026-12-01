@@ -914,7 +914,7 @@ l_noret luaG_runerror (lua_State *L, const char *fmt, ...) {
 }
 
 
-#if defined(GRIT_POWER_READONLY)
+#if defined(GRIT_POWER_READONLY) || defined(GRIT_POWER_IMPORT)
 l_noret luaG_readonlyerror (lua_State *L) {
   luaG_runerror(L, "attempting to modify a readonly value");
 }

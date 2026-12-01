@@ -59,28 +59,15 @@
 #endif
 
 
-/*
-** When POSIX DLL ('LUA_USE_DLOPEN') is enabled, the Lua stand-alone
-** application will try to dynamically link a 'readline' facility
-** for its REPL.  In that case, LUA_READLINELIB is the name of the
-** library it will look for those facilities.  If lua.c cannot open
-** the specified library, it will generate a warning and then run
-** without 'readline'.  If that macro is not defined, lua.c will not
-** use 'readline'.
-*/
 #if defined(LUA_USE_LINUX)
 #define LUA_USE_POSIX
 #define LUA_USE_DLOPEN		/* needs an extra library: -ldl */
-#if !defined(LUA_READLINELIB)
-#define LUA_READLINELIB		"libreadline.so"
-#endif
 #endif
 
 
 #if defined(LUA_USE_MACOSX)
 #define LUA_USE_POSIX
 #define LUA_USE_DLOPEN		/* macOS does not need -ldl */
-#define LUA_USE_READLINE	/* needs an extra library: -lreadline */
 #endif
 
 
@@ -822,8 +809,8 @@
 /* #define GRIT_POWER_COALESCE */          /* 'a ?? b' and 'a ??= b' */
 /* #define GRIT_POWER_DEFAULTS */          /* default parameter values: function f (a = 1) */
 /* #define GRIT_POWER_SWITCH */            /* switch / case statement */
-/* #define GRIT_POWER_DEFER */             /* 'defer ... end' statement (excludes DEFER_OLD) */
-/* #define GRIT_POWER_DEFER_OLD */         /* defer(fn) base function (excludes DEFER) */
+/* #define GRIT_POWER_DEFER */             /* 'defer ... end' statement ('defer' stays a name before ( = . : [ { or a string) */
+/* #define GRIT_POWER_DEFER_OLD */         /* defer(fn) base function (func2close(fn) with only DEFER) */
 /* #define GRIT_POWER_NAMESPACE_SEL */     /* 'a::b' selects a field like 'a.b' (a label after an expression on the same line needs a ';') */
 
 /* Runtime */
@@ -834,12 +821,12 @@
 /* #define GRIT_POWER_ALLOWANCE */         /* memory allowance checked before big allocations */
 /* #define GRIT_POWER_CHECKHOOK */         /* library loops charge the hook/budget per step */
 /* #define GRIT_POWER_COHOOK */            /* coroutine enter/exit hook events */
-/* #define GRIT_POWER_UHASH */             /* joaat hashes are unsigned 32-bit values */
 /* #define GRIT_POWER_UNDUMPHOOK */        /* pUndumpHook may veto binary chunks */
 /* #define GRIT_POWER_GAMELUA */           /* GameLua host API extensions */
+/* #define GRIT_POWER_SANDBOX */           /* lua_setsandbox: per-state sandbox (no binary chunks, trimmed debug, no addresses) */
 
 /* Libraries */
-/* #define GRIT_POWER_LIBS */              /* json and msgpack libraries (libs/) */
+/* #define GRIT_POWER_LIBS */              /* json and msgpack libraries */
 /* #define GRIT_POWER_TASK */              /* coroutine scheduler and futures */
 /* #define GRIT_POWER_STRBUF */            /* string.buffer string builder */
 /* #define GRIT_POWER_STDEXT */            /* startswith, endswith, math.sign, math.lerp */
@@ -848,9 +835,9 @@
 /* #define GRIT_POWER_EACH */              /* each() iterator */
 /* #define GRIT_POWER_INSPECT */           /* inspect() readable text of any value (luaL_inspect) */
 /* #define GRIT_POWER_STRICT */            /* strict() errors for undefined globals, with suggestions */
+/* #define GRIT_POWER_UTF8X */             /* utf8.sub, utf8.reverse and utf8.width */
 /* #define GRIT_POWER_WOW */               /* strtrim, strsplit, table.wipe, ... */
 /* #define GRIT_POWER_CHRONO */            /* os.nanotime / os.microtime style clocks */
-/* #define GRIT_POWER_READLINE_HISTORY */  /* lua.c keeps a readline history file */
 
 /* Compatibility */
 /* #define GRIT_COMPAT_IPAIRS */           /* raw (metamethod-free) ipairs iteration */
@@ -860,8 +847,12 @@
 
 /* Builds */
 /* #define LUA_NO_PARSER */                /* no compiler: load only accepts binary chunks */
-/* #define LUA_NO_DUMP */                  /* no lua_dump/string.dump: they fail */
 /* #define LUA_NO_BYTECODE */              /* load never accepts binary chunks */
+/* #define LUA_SANDBOX */                  /* every state is sandboxed for good (implies GRIT_POWER_SANDBOX) */
+
+#if defined(LUA_SANDBOX) && !defined(GRIT_POWER_SANDBOX)
+#define GRIT_POWER_SANDBOX
+#endif
 
 /* }================================================================== */
 

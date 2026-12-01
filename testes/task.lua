@@ -2,8 +2,8 @@ print("testing task")
 
 local task = require "task"
 
-local T = 0
-task.setclock(function () return T end)
+local now = 0
+task.setclock(function () return now end)
 
 local errors = {}
 task.onerror(function (msg, thread)
@@ -11,21 +11,17 @@ task.onerror(function (msg, thread)
 end)
 
 local function step (to)
-  if to then T = to end
+  if to then now = to end
   return task.step()
 end
 
 local function noerrors ()
-  if #errors > 0 then error("unexpected task error: " .. errors[1].msg, 2) end
+  if #errors > 0 then error(("unexpected task error: %s"):format(errors[1].msg), 2) end
 end
 
 local function takeerror ()
-  assert(#errors == 1, "expected one task error, got " .. #errors)
+  assert(#errors == 1, ("expected one task error, got %s"):format(#errors))
   return table.remove(errors, 1)
-end
-
-local function settle ()  -- run everything due now, and what that defers
-  for _ = 1, 10 do task.step() end
 end
 
 
@@ -34,36 +30,64 @@ print("testing spawn, later and delay")
 do
   local log = {}
   local th = task.spawn(function (a, b)
-    log[#log + 1] = "spawn " .. a .. b
+    log[#log + 1] = ("spawn %s%s"):format(a, b)
   end, "x", "y")
   assert(type(th) == "thread" and coroutine.status(th) == "dead")
   assert(log[1] == "spawn xy")
 
-  task.later(function (a) log[#log + 1] = "defer " .. a end, 1)
+  task.later(function (a) log[#log + 1] = ("defer %s"):format(a) end, 1)
   assert(#log == 1)
   local count, nextat = step()
   assert(count == 1 and nextat == nil and log[2] == "defer 1")
 
   task.delay(100, function () log[#log + 1] = "delay" end)
   count, nextat = step()
-  assert(count == 0 and nextat == T + 100)
-  step(T + 99)
+  assert(count == 0 and nextat == now + 100)
+  step(now + 99)
   assert(#log == 2)
-  step(T + 1)
+  step(now + 1)
   assert(log[3] == "delay")
 
   -- the same due time keeps the order things were scheduled in
   local order = {}
   for i = 1, 5 do task.delay(10, function () order[#order + 1] = i end) end
-  step(T + 10)
+  step(now + 10)
   assert(table.concat(order) == "12345")
 
-  -- negative and NaN delays are 0
-  local ran = 0
-  task.delay(-5, function () ran = ran + 1 end)
-  task.delay(0/0, function () ran = ran + 1 end)
+  -- negative and NaN delays are 0: they don't jump the queue
+  order = {}
+  task.later(function () order[#order + 1] = "a" end)
+  task.delay(-5, function () order[#order + 1] = "b" end)
+  task.delay(0/0, function () order[#order + 1] = "c" end)
   step()
-  assert(ran == 2)
+  assert(table.concat(order) == "abc")
+
+  -- due times, not scheduling order, decide; ties keep scheduling order
+  order = {}
+  local due = {}
+  for i = 1, 200 do
+    due[i] = (i * 37) % 50
+    task.delay(due[i], function () order[#order + 1] = i end)
+  end
+  table.sort(due)
+  count = step(now + 49)
+  assert(count == 200 and #order == 200)
+  for k = 1, 200 do
+    local i = order[k]
+    assert((i * 37) % 50 == due[k])
+    assert(k == 1 or due[k] > due[k - 1] or order[k - 1] < i)
+  end
+
+  -- scheduling a thread again moves it: it runs once, at the new time
+  local runs = 0
+  local co = coroutine.create(function ()
+    while true do runs = runs + 1; coroutine.yield() end
+  end)
+  task.delay(10, co)
+  task.delay(20, co)
+  step(now + 10); assert(runs == 0)
+  step(now + 10); assert(runs == 1)
+  step(now + 100); assert(runs == 1)
   noerrors()
 end
 
@@ -71,7 +95,7 @@ end
 print("testing wait")
 
 do
-  T = 1000
+  now = 1000
   local log = {}
   task.spawn(function ()
     log[#log + 1] = "a"
@@ -108,16 +132,27 @@ end
 print("testing every and cancel")
 
 do
-  T = 0
+  now = 0
   local ticks, args = 0, nil
-  local th = task.every(10, function (a, b) ticks = ticks + 1; args = a .. b end, "p", "q")
+  local th = task.every(10, function (a, b) ticks = ticks + 1; args = ("%s%s"):format(a, b) end, "p", "q")
   step(5); assert(ticks == 0)
   step(10); assert(ticks == 1 and args == "pq")
   step(20); assert(ticks == 2)
   step(25); assert(ticks == 2)
+  -- a late step runs it once, and the next run is a period after that step
+  step(47); assert(ticks == 3)
+  step(56); assert(ticks == 3)
+  step(57); assert(ticks == 4)
   assert(task.cancel(th) == true)
-  step(100); assert(ticks == 2)
+  step(100); assert(ticks == 4)
   assert(task.cancel(th) == false)  -- dead already
+
+  -- a period of 0 (or less) runs once a step
+  th = task.every(-1, function () ticks = ticks + 1 end)
+  assert(ticks == 4)
+  step(); assert(ticks == 5)
+  step(); assert(ticks == 6)
+  task.cancel(th)
 
   -- errors are reported, the timer keeps going
   local n = 0
@@ -125,10 +160,10 @@ do
     n = n + 1
     if n == 1 then error("boom") end
   end)
-  step(T + 1)
+  step(now + 1)
   local e = takeerror()
   assert(e.msg:find("boom") and e.msg:find("stack traceback") and e.thread == th)
-  step(T + 1)
+  step(now + 1)
   assert(n == 2)
   task.cancel(th)
   noerrors()
@@ -136,11 +171,11 @@ do
   -- the function may wait itself
   local seen = {}
   th = task.every(10, function ()
-    seen[#seen + 1] = T
+    seen[#seen + 1] = now
     task.wait(3)
-    seen[#seen + 1] = T
+    seen[#seen + 1] = now
   end)
-  step(T + 10); step(T + 3); step(T + 10)
+  step(now + 10); step(now + 3); step(now + 10)
   assert(#seen == 3 and seen[2] - seen[1] == 3 and seen[3] - seen[2] == 10)
   task.cancel(th)
 
@@ -153,7 +188,7 @@ do
   assert(not closed)
   assert(task.cancel(th))
   assert(closed and coroutine.status(th) == "dead")
-  step(T + 2000)
+  step(now + 2000)
 
   -- a task can't cancel itself while running
   local msg
@@ -192,9 +227,36 @@ do
   end)
   task.spawn(th, "early")
   assert(resumed == 1)
-  step(T + 200)
+  step(now + 200)
   assert(resumed == 1)
   task.cancel(th)
+
+  -- so does any other resume: the old wait doesn't wake it again later
+  local log = {}
+  local function waiter ()
+    log[#log + 1] = task.wait(100)
+    coroutine.yield()
+    log[#log + 1] = "again"
+  end
+  local a = task.spawn(waiter)
+  task.spawn(a, "spawned")
+  local b = task.spawn(waiter)
+  coroutine.resume(b, "resumed")
+  assert(log[1] == "spawned" and log[2] == "resumed")
+  step(now + 200)
+  assert(#log == 2)
+
+  -- spawning a thread that was scheduled runs it now, and only now
+  local c = coroutine.create(function ()
+    log[#log + 1] = "now"
+    coroutine.yield()
+    log[#log + 1] = "later"
+  end)
+  task.later(c)
+  task.spawn(c)
+  assert(log[3] == "now")
+  step(now + 1)
+  assert(#log == 3)
 
   assert(not pcall(task.spawn, 42))
   assert(pcall(task.spawn, coroutine.create(function () end)))
@@ -290,25 +352,34 @@ end
 print("testing timeouts")
 
 do
-  T = 0
+  now = 0
   local f = task.future()
-  local result
+  local result, after
   task.spawn(function ()
     result = table.pack(pcall(f.await, f, 50))
+    after = task.wait(100)
   end)
   step(49); assert(result == nil)
   step(50)
   assert(result[1] == false and result[2]:find("timed out"))
-  -- the timed out task no longer waits: resolving later doesn't touch it
+  -- the timed out task no longer waits on it: resolving it later doesn't
+  -- wake the task up
   f:resolve("late")
+  assert(after == nil)
+  step(150)
+  assert(after == 100)
 
   -- settling first cancels the timeout
   local g = task.future()
-  task.spawn(function () result = g:await(50) end)
+  task.spawn(function ()
+    result = g:await(50)
+    coroutine.yield()
+    result = "woken"
+  end)
   g:resolve("in time")
   assert(result == "in time")
-  step(1000)
-  assert(result == "in time")
+  local count, nextat = step(now + 1000)
+  assert(result == "in time" and count == 0 and nextat == nil)
 
   -- a zero timeout fires at the next step
   local h = task.future()
@@ -334,7 +405,7 @@ do
   assert(f:status() == "pending")
   local r
   task.spawn(function () r = table.pack(f:await()) end)
-  step(T + 10)
+  step(now + 10)
   assert(r[1] == 5 and r[2] == "done")
 
   -- an async that finishes at once
@@ -345,14 +416,14 @@ do
   local h = task.async(function () task.wait(1); error("async failed") end)
   local msg
   task.spawn(function () msg = select(2, pcall(h.await, h)) end)
-  step(T + 1)
+  step(now + 1)
   assert(msg:find("async failed"))
   noerrors()
 
   -- a task failing on an error it awaited reports both tracebacks
   local inner = task.async(function () task.wait(1); error("deep problem") end)
   task.spawn(function () inner:await() end)
-  step(T + 1)
+  step(now + 1)
   local e = takeerror()
   assert(e.msg:find("deep problem") and e.msg:find("which an awaited task raised"))
   local _, n = e.msg:gsub("stack traceback", "")
@@ -392,8 +463,10 @@ do
 
   -- already settled, and empty
   local done = task.future(); done:resolve(1)
-  assert(task.all({ done, done }):await() == 1)
-  assert(task.all({}):status() == "resolved")
+  local d = table.pack(task.all({ done, done }):await())
+  assert(d.n == 2 and d[1] == 1 and d[2] == 1)
+  local empty = task.all({})
+  assert(empty:status() == "resolved" and select("#", empty:await()) == 0)
 
   -- race
   local r1, r2 = task.future(), task.future()
@@ -415,13 +488,12 @@ do
   local function after (time, value)
     return task.async(function () task.wait(time); return value end)
   end
-  local sum
+  local got2
   task.spawn(function ()
-    local p, q = task.all({ after(30, 1), after(10, 2) }):await()
-    sum = p + q
+    got2 = table.pack(task.all({ after(30, 1), after(10, 2) }):await())
   end)
-  step(T + 10); assert(sum == nil)
-  step(T + 20); assert(sum == 3)
+  step(now + 10); assert(got2 == nil)
+  step(now + 20); assert(got2.n == 2 and got2[1] == 1 and got2[2] == 2)
   noerrors()
 end
 
@@ -442,6 +514,7 @@ do
   end
   -- nor a cancelled one
   do task.cancel(task.async(function () task.wait(1e9) end)) end
+  do task.cancel(task.future()) end
   collectgarbage(); collectgarbage()
   noerrors()
 end
@@ -450,22 +523,22 @@ end
 print("testing step budget")
 
 do
-  T = 0
+  now = 0
   local ran = 0
   for _ = 1, 10 do task.later(function () ran = ran + 1 end) end
   local allowed = 3
-  local count = task.step(T, function ()
+  local count = task.step(now, function ()
     allowed = allowed - 1
     return allowed >= 0
   end)
   assert(count == 3 and ran == 3)
-  local count2 = task.step(T)
+  local count2 = task.step(now)
   assert(count2 == 7 and ran == 10)
 
   -- an error in 'more' leaves things as they were
   task.later(function () ran = ran + 1 end)
-  assert(not pcall(task.step, T, function () error("budget broke") end))
-  assert(task.step(T) == 1 and ran == 11)
+  assert(not pcall(task.step, now, function () error("budget broke") end))
+  assert(task.step(now) == 1 and ran == 11)
 
   -- a task can't step the scheduler
   local msg
@@ -498,6 +571,19 @@ do
   assert(nextat == nil)
   collectgarbage(); collectgarbage()
   assert(weak[1] == nil)
+
+  -- the timers left after cancelling most of them still run in order
+  local threads, order = {}, {}
+  for i = 1, 300 do
+    threads[i] = task.delay(300 - i, function () order[#order + 1] = i end)
+  end
+  for i = 1, 300 do
+    if i % 3 ~= 0 then assert(task.cancel(threads[i])) end
+  end
+  local count
+  count, nextat = step(now + 300)
+  assert(count == 100 and #order == 100 and nextat == nil)
+  for k = 1, 100 do assert(order[k] == 303 - 3 * k) end
   noerrors()
 end
 
@@ -508,9 +594,75 @@ do
   local weak = collectable(
     function () return task.spawn(function () task.wait(1) end) end,
     function () return task.async(function () task.wait(1); return 1 end) end)
-  step(T + 1)
+  step(now + 1)
   collectgarbage(); collectgarbage()
   assert(weak[1] == nil and weak[2] == nil)
+  noerrors()
+end
+
+
+print("testing edge cases")
+
+do
+  -- a coroutine that resumed another one is "normal": it can't be spawned
+  local outer
+  outer = coroutine.create(function ()
+    local inner = coroutine.create(function () return select(2, pcall(task.spawn, outer)) end)
+    return select(2, coroutine.resume(inner))
+  end)
+  local _, msg = coroutine.resume(outer)
+  assert(msg:find("thread is running"))
+
+  -- a coroutine that died of an error is dead
+  local broken = coroutine.create(function () error("x") end)
+  coroutine.resume(broken)
+  local ok, err = pcall(task.spawn, broken)
+  assert(not ok and err:find("dead thread"))
+
+  -- several tasks waiting on one future, the first one timing out
+  now = 0
+  local f = task.future()
+  local r1, r2
+  task.spawn(function () r1 = select(2, pcall(f.await, f, 10)) end)
+  task.spawn(function () r2 = f:await(100) end)
+  step(10)
+  assert(r1:find("timed out") and r2 == nil)
+  f:resolve("v")
+  assert(r2 == "v")
+
+  -- an error object whose __tostring fails
+  task.spawn(function ()
+    error(setmetatable({}, { __tostring = function () error("no") end }))
+  end)
+  assert(takeerror().msg == "(error object has no message)")
+
+  -- a failing __close while cancelling is reported
+  local th = task.spawn(function ()
+    local _ <close> = setmetatable({}, { __close = function () error("close failed", 0) end })
+    task.wait(1e9)
+  end)
+  assert(task.cancel(th) == true)
+  assert(takeerror().msg:find("closing a cancelled task: close failed"))
+
+  -- a scheduled thread that something else runs: rescheduled while it
+  -- runs, dropped once it is dead
+  local stepped
+  local A = coroutine.create(function ()
+    coroutine.yield()
+    stepped = task.step()
+  end)
+  coroutine.resume(A)
+  task.later(A)
+  coroutine.resume(A)
+  assert(stepped == 0 and coroutine.status(A) == "dead")
+  local count, nextat = task.step()
+  assert(count == 0 and nextat == nil)
+
+  -- task.run inside a step
+  local msg2
+  task.later(function () msg2 = select(2, pcall(task.run)) end)
+  step()
+  assert(msg2:find("task.run cannot run inside task.step"))
   noerrors()
 end
 

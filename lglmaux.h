@@ -29,7 +29,7 @@ LUAI_FUNC int luaglm_format (lua_State *L, int idx, char *buff, size_t sz);
 ** One-at-a-time hash the value at the given index: string values are hashed,
 ** boolean and numeric values are cast to lua_Integer, otherwise zero.
 */
-LUAI_FUNC lua_Integer (luaglm_tohash) (lua_State *L, int idx, int ignore_case);
+LUAI_FUNC lua_Integer (luaglm_tohash) (lua_State *L, int idx, int case_sensitive);
 
 /*
 ** Push the components of the vector, or the columns of the matrix, at idx
@@ -94,6 +94,7 @@ LUAI_FUNC int luaglm_sign (lua_State *L);
 LUAI_FUNC int luaglm_floor (lua_State *L);
 LUAI_FUNC int luaglm_trunc (lua_State *L);
 LUAI_FUNC int luaglm_round (lua_State *L);
+LUAI_FUNC int luaglm_roundEven (lua_State *L);
 LUAI_FUNC int luaglm_ceil (lua_State *L);
 LUAI_FUNC int luaglm_fract (lua_State *L);
 LUAI_FUNC int luaglm_mod (lua_State *L);

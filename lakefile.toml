@@ -1,0 +1,14 @@
+name = "lua"
+version = "0.1.0"
+defaultTargets = ["Proofs", "vectors"]
+buildDir = "build/lean"
+leanOptions = { warningAsError = true }
+packagesDir = "build/lean/packages"
+
+[[lean_lib]]
+name = "Proofs"
+roots = ["Proofs", "Utf8", "Msgpack", "Slice", "Schedule"]
+
+[[lean_exe]]
+name = "vectors"
+root = "Vectors"

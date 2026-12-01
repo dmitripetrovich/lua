@@ -1528,6 +1528,13 @@ CGLM_INLINE void glm_vec4_trunc(vec4 v, vec4 dest) {
 #endif
 }
 
+CGLM_INLINE void glm_vec4_roundaway(vec4 v, vec4 dest) {
+  dest[0] = roundf(v[0]);
+  dest[1] = roundf(v[1]);
+  dest[2] = roundf(v[2]);
+  dest[3] = roundf(v[3]);
+}
+
 CGLM_INLINE void glm_vec4_round(vec4 v, vec4 dest) {
 #if defined(CGLM_SIMD)
   glmm_store(dest, glmm_round(glmm_load(v)));
@@ -1993,8 +2000,8 @@ CGLM_INLINE void glm_vec4_rotateq_simd(vec4 v, versor q, vec4 dest) {
  */
 CGLM_INLINE void glm_quat_exp(versor q, versor dest) {
   float imlen = glm_quat_imaglen(q);
-  if (imlen < GLM_FLT_EPSILON)
-    glm_quat_identity(dest);
+  if (imlen < GLM_FLT_EPSILON) /* a real: exp of the real part */
+    glm_quat_init(dest, 0.0f, 0.0f, 0.0f, expf(q[3]));
   else {
     float e = expf(q[3]);
     float s = e / imlen * sinf(imlen);
@@ -2028,6 +2035,8 @@ CGLM_INLINE void glm_quat_log(versor q, versor dest) {
 CGLM_INLINE void glm_quat_pow(versor q, float s, versor dest) {
   if (glm_eq(s, 0.0f)) /* Raising to the power of zero should yield 1 */
     glm_quat_identity(dest);
+  else if (s > 0.0f && glm_eq(glm_quat_norm(q), 0.0f)) /* zero to a positive power */
+    glm_quat_init(dest, 0.0f, 0.0f, 0.0f, 0.0f);
   else {
     CGLM_ALIGN(16) versor log, scale;
     glm_quat_log(q, log);
@@ -2041,8 +2050,10 @@ CGLM_INLINE void glm_quat_pow(versor q, float s, versor dest) {
  */
 CGLM_INLINE void glm_quat_sqrt(versor q, versor dest) {
   float len = glm_quat_norm(q);
-  if (glm_eq(len + q[3], 0.0f))
-    glm_quat_identity(dest);
+  if (glm_eq(len, 0.0f))
+    glm_quat_init(dest, 0.0f, 0.0f, 0.0f, 0.0f);
+  else if (glm_eq(len + q[3], 0.0f)) /* a negative real: a root on the x axis, as pow gives */
+    glm_quat_init(dest, sqrtf(len), 0.0f, 0.0f, 0.0f);
   else {
     float c = sqrtf(0.5f / (len + q[3]));
     glm_quat_init(dest, q[0] * c, q[1] * c, q[2] * c, (len + q[3]) * c);

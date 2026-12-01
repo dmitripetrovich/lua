@@ -335,8 +335,9 @@ typedef struct global_State {
   TValue l_registry;
   TValue nilvalue;  /* a nil value */
   unsigned int seed;  /* randomized seed for hashes */
-#if defined(LUA_SANDBOX)
+#if defined(GRIT_POWER_SANDBOX)
   lua_Unsigned opaqueid;  /* last identifier given by 'lua_opaqueid' */
+  lu_byte sandbox;  /* the state is sandboxed */
 #endif
   lu_byte gcparams[LUA_GCPN];
   lu_byte currentwhite;

@@ -1564,21 +1564,22 @@ static int str_format (lua_State *L) {
           break;
         }
         case 'p': {
-#if defined(LUA_SANDBOX)  /* an opaque id instead of an address */
-          char id[32];
-          checkformat(L, form, L_FMTFLAGSC, 0);
-          l_sprintf(id, sizeof(id), LUA_OPAQUEID_FMT, (LUAI_UACINT)lua_opaqueid(L, arg));
-          form[strlen(form) - 1] = 's';  /* format the id as a string */
-          nb = l_sprintf(buff, maxitem, form, id);
-#else
           const void *p = lua_topointer(L, arg);
           checkformat(L, form, L_FMTFLAGSC, 0);
+#if defined(GRIT_POWER_SANDBOX)
+          if (lua_getsandbox(L)) {  /* an opaque id instead of an address */
+            char id[32];
+            l_sprintf(id, sizeof(id), LUA_OPAQUEID_FMT, (LUAI_UACINT)lua_opaqueid(L, arg));
+            form[strlen(form) - 1] = 's';  /* format the id as a string */
+            nb = l_sprintf(buff, maxitem, form, id);
+            break;
+          }
+#endif
           if (p == NULL) {  /* avoid calling 'printf' with argument NULL */
             p = "(null)";  /* result */
             form[strlen(form) - 1] = 's';  /* format it as a string */
           }
           nb = l_sprintf(buff, maxitem, form, p);
-#endif
           break;
         }
         case 'q': {

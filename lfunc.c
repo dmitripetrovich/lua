@@ -136,7 +136,7 @@ static void checkclosemth (lua_State *L, StkId level) {
 
 
 #if defined(GRIT_POWER_DEFER)
-static void calldefermethod (lua_State *L, TValue *func, TValue *err) {
+static void calldefermethod (lua_State *L, TValue *func, TValue *err, int yy) {
   if (l_likely(ttisfunction(func))) {
     StkId top = L->top.p;
     setobj2s(L, top, func);  /* will call defer function */
@@ -147,7 +147,10 @@ static void calldefermethod (lua_State *L, TValue *func, TValue *err) {
       setnilvalue(s2v(top + 1));
     }
     L->top.p = top + 2;  /* add function and arguments */
-    luaD_callnoyield(L, top, 0);
+    if (yy)
+      luaD_call(L, top, 0);
+    else
+      luaD_callnoyield(L, top, 0);
   }
 }
 #endif
@@ -178,7 +181,7 @@ static void prepcallclosemth (lua_State *L, StkId level, TStatus status,
   }
 #if defined(GRIT_POWER_DEFER)
   if (level->tbclist.is_deferred)
-    calldefermethod(L, uv, errobj);
+    calldefermethod(L, uv, errobj, yy);
   else
 #endif
   callclosemethod(L, uv, errobj, yy);

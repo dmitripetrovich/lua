@@ -73,26 +73,21 @@ end
 print('+')
 
 
--- The next tests for 'require' assume some specific directories and
--- libraries.
+-- The next tests for 'require' create some Lua files, named by a
+-- temporary prefix. (This suite has no auxiliary directory nor C
+-- modules, so there are no tests for C modules or for sub-packages
+-- in directories.)
 
-if not _port then --[
+do --[
 
 local dirsep = string.match(package.config, "^([^\n]+)\n")
 
--- auxiliary directory with C modules and temporary files
-local DIR = "libs" .. dirsep
+-- prefix for the names of the auxiliary files
+local DIR = os.tmpname()
 
--- prepend DIR to a name and correct directory separators
+-- prepend DIR to a name
 local function D (x)
-  local x = string.gsub(x, "/", dirsep)
   return DIR .. x
-end
-
--- prepend DIR and pospend proper C lib. extension to a name
-local function DC (x)
-  local ext = (dirsep == '\\') and ".dll" or ".so"
-  return D(x .. ext)
 end
 
 
@@ -139,7 +134,7 @@ assert(package.searchpath("C.lua", D"?", ".", ".") == D"C.lua")
 assert(package.searchpath("--x-", D"?", "-", "X") == D"XXxX")
 assert(package.searchpath("---xX", D"?", "---", "XX") == D"XXxX")
 assert(package.searchpath(D"C.lua", "?", dirsep) == D"C.lua")
-assert(package.searchpath(".\\C.lua", D"?", "\\") == D"./C.lua")
+assert(package.searchpath("C\\lua", D"?", "\\", ".") == D"C.lua")
 
 local oldpath = package.path
 
@@ -166,64 +161,36 @@ assert(package.searchpath("C", package.path) == D"C.lua")
 assert(require"C" == 25)
 assert(require"C" == 25)
 AA = nil
-try('B', 'B.lua', true, "libs/B.lua")
+try('B', 'B.lua', true, D"B.lua")
 assert(package.loaded.B)
 assert(require"B" == true)
 assert(package.loaded.A)
 assert(require"C" == 25)
 package.loaded.A = nil
 try('B', nil, true, nil)   -- should not reload package
-try('A', 'A.lua', true, "libs/A.lua")
+try('A', 'A.lua', true, D"A.lua")
 package.loaded.A = nil
 os.remove(D'A.lua')
 AA = {}
-try('A', 'A.lc', AA, "libs/A.lc")  -- now must find second option
+try('A', 'A.lc', AA, D"A.lc")  -- now must find second option
 assert(package.searchpath("A", package.path) == D"A.lc")
 assert(require("A") == AA)
 AA = false
-try('K', 'L', false, "libs/L")     -- default option
-try('K', 'L', false, "libs/L")     -- default option (should reload it)
+try('K', 'L', false, D"L")     -- default option
+try('K', 'L', false, D"L")     -- default option (should reload it)
 assert(rawget(_G, "_REQUIREDNAME") == nil)
 
 AA = "x"
-try("X", "XXxX", AA, "libs/XXxX")
+try("X", "XXxX", AA, D"XXxX")
 
 
 removefiles(files)
+os.remove(DIR)
+for _, n in ipairs{"names", "err", "synerr", "C", "A", "B", "K", "X"} do
+  package.loaded[n] = nil
+end
 NAME, REQUIRED, AA, B = nil
 
-
--- testing require of sub-packages
-
-local _G = _G
-
-package.path = string.gsub("D/?.lua;D/?/init.lua", "D/", DIR)
-
-files = {
-  ["P1/init.lua"] = "AA = 10",
-  ["P1/xuxu.lua"] = "AA = 20",
-}
-
-createfiles(files, "_ENV = {}\n", "\nreturn _ENV\n")
-AA = 0
-
-local m, ext = assert(require"P1")
-assert(ext == "libs/P1/init.lua")
-assert(AA == 0 and m.AA == 10)
-assert(require"P1" == m)
-assert(require"P1" == m)
-
-assert(package.searchpath("P1.xuxu", package.path) == D"P1/xuxu.lua")
-m.xuxu, ext = assert(require"P1.xuxu")
-assert(AA == 0 and m.xuxu.AA == 20)
-assert(ext == "libs/P1/xuxu.lua")
-assert(require"P1.xuxu" == m.xuxu)
-assert(require"P1.xuxu" == m.xuxu)
-assert(require"P1" == m and m.AA == 10)
-
-
-removefiles(files)
-AA = nil
 
 package.path = ""
 assert(not pcall(require, "file_does_not_exist"))
@@ -232,12 +199,19 @@ assert(not pcall(require, "file_does_not_exist1"))
 
 package.path = oldpath
 
+print('+')
+
+end  --]
+
+
 -- check 'require' error message
-local fname = "file_does_not_exist2"
-local m, err = pcall(require, fname)
-for t in string.gmatch(package.path..";"..package.cpath, "[^;]+") do
-  local t = string.gsub(t, "?", fname)
-  assert(string.find(err, t, 1, true))
+do
+  local fname = "file_does_not_exist2"
+  local m, err = pcall(require, fname)
+  for t in string.gmatch(package.path..";"..package.cpath, "[^;]+") do
+    local t = string.gsub(t, "?", fname)
+    assert(string.find(err, t, 1, true))
+  end
 end
 
 do  -- testing 'package.searchers' not being a table
@@ -247,70 +221,6 @@ do  -- testing 'package.searchers' not being a table
   assert(not st and string.find(msg, "must be a table"))
   package.searchers = searchers
 end
-
-local function import(...)
-  local f = {...}
-  return function (m)
-    for i=1, #f do m[f[i]] = _G[f[i]] end
-  end
-end
-
--- cannot change environment of a C function
-assert(not pcall(module, 'XUXU'))
-
-
-
--- testing require of C libraries
-
-
-local p = ""   -- On Mac OS X, redefine this to "_"
-
--- check whether loadlib works in this system
-local st, err, when = package.loadlib(DC"lib1", "*")
-if not st then
-  local f, err, when = package.loadlib("donotexist", p.."xuxu")
-  assert(not f and type(err) == "string" and when == "absent")
-  ;(Message or print)('\n >>> cannot load dynamic library <<<\n')
-  print(err, when)
-else
-  -- tests for loadlib
-  local f = assert(package.loadlib(DC"lib1", p.."onefunction"))
-  local a, b = f(15, 25)
-  assert(a == 25 and b == 15)
-
-  f = assert(package.loadlib(DC"lib1", p.."anotherfunc"))
-  assert(f(10, 20) == "10%20\n")
-
-  -- check error messages
-  local f, err, when = package.loadlib(DC"lib1", p.."xuxu")
-  assert(not f and type(err) == "string" and when == "init")
-  f, err, when = package.loadlib("donotexist", p.."xuxu")
-  assert(not f and type(err) == "string" and when == "open")
-
-  -- symbols from 'lib1' must be visible to other libraries
-  f = assert(package.loadlib(DC"lib11", p.."luaopen_lib11"))
-  assert(f() == "exported")
-
-  -- test C modules with prefixes in names
-  package.cpath = DC"?"
-  local lib2, ext = require"lib2-v2"
-  assert(string.find(ext, "libs/lib2-v2", 1, true))
-  -- check correct access to global environment and correct
-  -- parameters
-  assert(_ENV.x == "lib2-v2" and _ENV.y == DC"lib2-v2")
-  assert(lib2.id("x") == true)   -- a different "id" implementation
-
-  -- test C submodules
-  local fs, ext = require"lib1.sub"
-  assert(_ENV.x == "lib1.sub" and _ENV.y == DC"lib1")
-  assert(string.find(ext, "libs/lib1", 1, true))
-  assert(fs.id(45) == 45)
-  _ENV.x, _ENV.y = nil
-end
-
-
-_ENV = _G
-
 
 -- testing preload
 do
@@ -331,29 +241,125 @@ do
   assert(type(package.path) == "string")
 end
 
+print('+')
 
-do  print("testing external strings")
-  package.cpath = DC"?"
-  local lib2 = require"lib2-v2"
-  local t = {}
-  for _, len in ipairs{0, 10, 39, 40, 41, 1000} do
-    local str = string.rep("a", len)
-    local str1 = lib2.newstr(str)
-    assert(str == str1)
-    assert(not T or T.hash(str) == T.hash(str1))
-    t[str1] = 20; assert(t[str] == 20 and t[str1] == 20)
-    t[str] = 10; assert(t[str1] == 10)
-    local tt = {[str1] = str1}
-    assert(next(tt) == str1 and next(tt, str1) == nil)
-    assert(tt[str] == str)
-    local str2 = lib2.newstr(str1)
-    assert(str == str2 and t[str2] == 10 and tt[str2] == str)
+print("testing C searchers and 'package.loadlib'")
+
+do
+  local searchers = package.searchers
+  assert(#searchers == 4)
+  for i = 1, 4 do assert(type(searchers[i]) == "function") end
+  local oldpath, oldcpath = package.path, package.cpath
+  package.path = "P/?.lua"
+  package.cpath = "C/?.so;C/?/all.so"
+  assert(searchers[1]("a.b") == "no field package.preload['a.b']")
+  assert(searchers[2]("a.b") == "no file 'P/a/b.lua'")
+  assert(searchers[3]("a.b") == "no file 'C/a/b.so'\n\tno file 'C/a/b/all.so'")
+  assert(searchers[4]("a.b.c") == "no file 'C/a.so'\n\tno file 'C/a/all.so'")
+  assert(select("#", searchers[4]("a")) == 0)   -- not a submodule
+  local s, err = package.searchpath("a.b", package.cpath)
+  assert(s == nil and err == "no file 'C/a/b.so'\n\tno file 'C/a/b/all.so'")
+  s, err = package.searchpath("a.b", "C/?-?.so", ".", "_")
+  assert(s == nil and err == "no file 'C/a_b-a_b.so'")
+  local st, msg = pcall(require, "a.b")
+  assert(not st and msg == [[module 'a.b' not found:
+	no field package.preload['a.b']
+	no file 'P/a/b.lua'
+	no file 'C/a/b.so'
+	no file 'C/a/b/all.so'
+	no file 'C/a.so'
+	no file 'C/a/all.so']])
+  assert(package.loaded["a.b"] == nil)
+  package.cpath = {}
+  st, msg = pcall(require, "a.b")
+  assert(not st and string.find(msg, "'package.cpath' must be a string"))
+  package.cpath = oldcpath
+  -- searchers run in order: the first loader wins
+  local list = {}
+  for i = 1, #searchers do list[i] = searchers[i] end
+  table.insert(searchers, 1, function (name)
+    if name == "xmod" then return function (n, extra) return {n, extra} end, "first" end
+    return "\n\tnothing here"
+  end)
+  local m, extra = require("xmod")
+  assert(m[1] == "xmod" and m[2] == "first" and extra == "first")
+  package.loaded.xmod = nil
+  package.preload.xmod = function () return "preload" end
+  assert(require("xmod")[2] == "first")
+  table.remove(searchers, 1)
+  package.loaded.xmod = nil
+  assert(require("xmod") == "preload")
+  package.loaded.xmod = nil; package.preload.xmod = nil
+  for i = 1, #list do assert(searchers[i] == list[i]) end
+  assert(#searchers == #list)
+  package.path, package.cpath = oldpath, oldcpath
+end
+
+do   -- 'loadlib' and C searchers over files that are not libraries
+  local f, msg, kind = package.loadlib("/no/such/lib.so", "luaopen_x")
+  assert(f == nil and type(msg) == "string" and kind == "open")
+  f, msg, kind = package.loadlib("/no/such/lib.so", "*")
+  assert(f == nil and kind == "open")
+  assert(not pcall(package.loadlib, nil, "*"))
+  assert(not pcall(package.loadlib, "x"))
+
+  local junk = os.tmpname()
+  local h = assert(io.open(junk, "wb"))
+  h:write("this is not a dynamic library\0\1\2\3")
+  h:close()
+  f, msg, kind = package.loadlib(junk, "luaopen_x")
+  assert(f == nil and type(msg) == "string" and kind == "open")
+  f, msg, kind = package.loadlib(junk, "*")
+  assert(f == nil and kind == "open")
+  local oldcpath = package.cpath
+  package.cpath = "/no/such/?.so;" .. junk
+  local st, err = pcall(require, "junkmod")
+  assert(not st and string.find(err, "error loading module 'junkmod' from file '"
+                                .. junk .. "':\n\t", 1, true))
+  st, err = pcall(require, "junkmod-v2")
+  assert(not st and string.find(err, "error loading module 'junkmod-v2'", 1, true))
+  st, err = pcall(require, "junkmod.sub")   -- the C searcher finds it first
+  assert(not st and string.find(err, "error loading module 'junkmod.sub'", 1, true))
+  local dir = string.match(junk, "^(.*[/\\])") or ""
+  local name = string.sub(junk, #dir + 1)
+  package.cpath = dir .. "?"
+  st, err = pcall(require, name .. ".sub")   -- found by the all-in-one searcher
+  assert(not st and string.find(err, "error loading module '" .. name ..
+                                ".sub' from file '" .. junk .. "'", 1, true))
+  assert(package.searchpath(name, package.cpath) == junk)
+  package.cpath = oldcpath
+  assert(package.loaded.junkmod == nil and package.loaded["junkmod.sub"] == nil)
+  assert(os.remove(junk))
+end
+
+do   -- a system library without Lua functions
+  local libdirs = "/usr/lib/lib?.so.6;/lib64/lib?.so.6;/usr/lib64/lib?.so.6;" ..
+                  "/lib/x86_64-linux-gnu/lib?.so.6;/usr/lib/x86_64-linux-gnu/lib?.so.6;" ..
+                  "/lib/aarch64-linux-gnu/lib?.so.6;/lib/lib?.so.6"
+  local libm = package.searchpath("m", libdirs)
+  if libm then
+    assert(package.loadlib(libm, "*") == true)
+    assert(package.loadlib(libm, "*") == true)   -- already loaded
+    local f, msg, kind = package.loadlib(libm, "luaopen_nothing_here")
+    assert(f == nil and string.find(msg, "luaopen_nothing_here", 1, true) and kind == "init")
+    assert(type(package.loadlib(libm, "cos")) == "function")   -- (not called)
+    local oldcpath = package.cpath
+    package.cpath = libdirs
+    local st, err = pcall(require, "m")
+    assert(not st and string.find(err, "error loading module 'm' from file '"
+                                  .. libm .. "':", 1, true))
+    assert(string.find(err, "luaopen_m", 1, true))
+    st, err = pcall(require, "m.sub")
+    assert(not st and string.find(err, "module 'm.sub' not found:", 1, true))
+    assert(string.find(err, "\n\tno module 'm.sub' in file '" .. libm .. "'", 1, true))
+    st, err = pcall(require, "m-x")
+    assert(not st and string.find(err, "module 'm-x' not found:", 1, true))
+    package.cpath = oldcpath
+    assert(package.loaded.m == nil and package.loaded["m.sub"] == nil)
   end
 end
 
 print('+')
-
-end  --]
 
 print("testing assignments, logical operators, and constructors")
 

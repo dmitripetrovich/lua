@@ -114,16 +114,23 @@ print'+'
 if rawget(_G, "T") then
   -- testing clearing of dead elements from tables
   collectgarbage("stop")   -- stop GC
-  local a = {[{}] = 4, [3] = 0, alo = 1,
+  local key = {}
+  local a = {[key] = 4, [3] = 0, alo = 1,
              a1234567890123456789012345678901234567890 = 10}
+  local wk = setmetatable({key}, {__mode = "v"})   -- to detect 'key' dying
+  key = nil
 
-  local t = T.querytab(a)
+  local _, t = T.querytab(a)   -- size of hash part (it holds all keys)
+  assert(t >= 4)
 
   for k,_ in pairs(a) do a[k] = undef end
-  collectgarbage()   -- restore GC and collect dead fields in 'a'
+  collectgarbage()   -- collect dead fields in 'a'
+  collectgarbage("restart")   -- restore GC
+  assert(wk[1] == nil)   -- key of a dead field was collected
   for i=0,t-1 do
-    local k = querytab(a, i)
-    assert(k == nil or type(k) == 'number' or k == 'alo')
+    -- ('querytab' shows only nil and numeric keys of empty fields)
+    local k, v = T.querytab(a, i)
+    assert(v == nil and (k == nil or type(k) == 'number' or k == '<undef>'))
   end
 
   -- testing allocation errors during table insertions

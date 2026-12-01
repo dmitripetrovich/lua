@@ -3,7 +3,6 @@
 -- See Copyright Notice in file lua.h
 
 -- most (all?) tests here assume a reasonable "Unix-like" shell
-if _port then return end
 
 -- use only "double quotes" inside shell scripts (better change to
 -- run on Windows)
@@ -185,7 +184,7 @@ do
 
   -- running with an empty environment
   RUN('env -i lua %s > %s', prog, out)
-  local out = getoutput()
+  local output = getoutput()
   assert(defaultpath == string.match(output, "^(.-)\t"))
   assert(defaultCpath == string.match(output, "\t(.-)$"))
 end
@@ -197,22 +196,6 @@ assert(not string.find(defaultpath, "xxx") and
        string.find(defaultCpath, "lua"))
 
 
--- (LUA_READLINELIB was introduced in 5.5.1)
-if release >= "5.5.1" then
-  -- OBS: this test is not valid when Lua is compiled with LUA_USE_READLINE
-  print"testing readline library name"
-  -- should generate a warning when trying to load inexistent library "xuxu"
-  local env = [[LUA_READLINELIB=xuxu LUA_INIT="warn('@allow')"]]
-  local code = 'echo " " | env %s lua %s -W -i >%s 2>&1'
-  RUN(code, env, "", out)   -- run code with no extra options
-  if(not string.find(getoutput(),
-            "warning: unable to load readline library 'xuxu'")) then
-    error("Is Lua compiled with option LUA_USE_READLINE?")
-  end
-  RUN(code, env, "-E", out)   -- run again with option -E
-  -- no warning when LUA_READLINELIB is to be ignored
-  assert(not string.find(getoutput(), "warning"))
-end
 
 
 -- test replacement of ';;' to default path
@@ -247,12 +230,6 @@ checkout("1\n2\n15\n2\n15\n")
 prepfile("print(str.upper'alo alo', m.max(10, 20))")
 RUN("lua -l 'str=string' '-lm=math' -e 'print(m.sin(0))' %s > %s", prog, out)
 checkout("0.0\nALO ALO\t20\n")
-
-
--- test module names with version suffix ("libs/lib2-v2")
-RUN("env LUA_CPATH='./libs/?.so' lua -l lib2-v2 -e 'print(lib2.id())' > %s",
-    out)
-checkout("true\n")
 
 
 -- test 'arg' table
@@ -560,7 +537,8 @@ do
   -- descriptor and its pid
   local function runback (luaprg)
     -- shell script to run 'luaprg' in background and echo its pid
-    local shellprg = string.format('%s -e "%s" & echo $!', progname, luaprg)
+    -- (its error messages go to the same pipe)
+    local shellprg = string.format('%s -e "%s" 2>&1 & echo $!', progname, luaprg)
     local f = io.popen(shellprg, "r")   -- run shell script
     local pid = f:read()   -- get pid for Lua script
     print("(if test fails now, it may leave a Lua script running in \z
@@ -584,11 +562,13 @@ do
   do
     local debug = require "debug"
     debug.sethook(function () checkhook = true end, "", 1000)
-    string.find(string.rep('a', 100000), '.-b')
+    string.find(string.rep('a', 1000), '.-b')   -- ~500000 steps
     debug.sethook()
   end
 
   -- Lua script in a long unbreakable search
+  -- (unless the search charges the count hook: then the hook that the
+  -- first signal sets stops it with an "interrupted!" error)
   local f, pid = runback[[
     print(15); string.find(string.rep('a', 100000), '.*b')]]
   -- wait (so script can reach the loop)
@@ -603,8 +583,13 @@ do
       break
     end
   end
+  local errmsg = f:read("a")
   assert(f:close())
-  assert(n >= (checkhook and 1 or 2))
+  if checkhook then
+    assert(n >= 1 and string.find(errmsg, "interrupted!", 1, true))
+  else
+    assert(n >= 2)
+  end
   print(string.format("done (with %d kills)", n))
 
 end

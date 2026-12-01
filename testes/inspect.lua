@@ -15,7 +15,7 @@ end
 
 local function roundtrip (v, opts)
   local text = inspect(v, opts)
-  local f = assert(load("return " .. text), text)
+  local f = assert(load(("return %s"):format(text)), text)
   local back = f()
   assert(deepeq(v, back), text)
   return text
@@ -62,6 +62,12 @@ do
   assert(inspect({ x = 1 }) == "{ x = 1 }")
   local t = inspect({ ["end"] = 1, ["a b"] = 2, ["1x"] = 3, _ok = 4, ["continue"] = 5, ["switch"] = 6 }, { indent = false })
   assert(t == '{ ["1x"] = 3, _ok = 4, ["a b"] = 2, ["continue"] = 5, ["end"] = 1, ["switch"] = 6 }', t)
+  t = inspect({ ["goto"] = 1, ["case"] = 2, ["é"] = 3, gotoX = 4 }, { indent = false })
+  assert(t == '{ ["case"] = 2, ["goto"] = 1, gotoX = 4, ["é"] = 3 }', t)
+
+  -- strings sort by their bytes, a prefix first
+  t = inspect({ ["a\0b"] = 1, a = 2, ab = 3, B = 4, [""] = 5 }, { indent = false })
+  assert(t == '{ [""] = 5, B = 4, a = 2, ["a\\000b"] = 1, ab = 3 }', t)
 
   -- array part, then other keys: numbers, strings, booleans
   t = inspect({ 10, 20, [5] = 50, [-1] = 0, [1.5] = 1, b = 2, a = 1, [true] = 3, [false] = 4 }, { indent = false })
@@ -71,10 +77,10 @@ do
   roundtrip({ 1, { 2, { 3, { 4 } } }, x = { y = { z = "deep" } } })
   roundtrip({ [1.5] = "f", [-3] = "neg", [true] = false, ["a\0b"] = 1, [""] = 2 })
   local big = {}
-  for i = 1, 300 do big[i] = { id = i, name = "item" .. i, tags = { "a", "b" } } end
+  for i = 1, 300 do big[i] = { id = i, name = ("item%s"):format(i), tags = { "a", "b" } } end
   roundtrip(big)
   local keys = {}
-  for i = 1, 500 do keys["k" .. i] = i; keys[i * 7] = i end
+  for i = 1, 500 do keys[("k%s"):format(i)] = i; keys[i * 7] = i end
   roundtrip(keys)
 end
 
@@ -93,9 +99,26 @@ do
 
   -- nested indentation
   text = inspect({ a = { b = { c = string.rep("x", 100) } } })
-  assert(text == '{\n  a = {\n    b = {\n      c = "' .. string.rep("x", 100) .. '"\n    }\n  }\n}', text)
+  assert(text == ('{\n  a = {\n    b = {\n      c = "%s"\n    }\n  }\n}'):format(string.rep("x", 100)), text)
   text = inspect({ a = { 1, 2 } }, { width = 0, indent = "\t" })
   assert(text == "{\n\ta = {\n\t\t1,\n\t\t2\n\t}\n}", text)
+
+  -- a table stays on one line while that line fits in 'width' (80)
+  assert(inspect({ string.rep("x", 74) }) == ('{ "%s" }'):format(string.rep("x", 74)))
+  assert(inspect({ string.rep("x", 75) }) == ('{\n  "%s"\n}'):format(string.rep("x", 75)))
+  -- ... counting its indentation
+  text = inspect({ { string.rep("x", 72) } })
+  assert(text == ('{\n  { "%s" }\n}'):format(string.rep("x", 72)), text)
+  text = inspect({ { string.rep("x", 73) } })
+  assert(text == ('{\n  {\n    "%s"\n  }\n}'):format(string.rep("x", 73)), text)
+  -- ... and the 'key = ' in front of it
+  text = inspect({ key = { string.rep("x", 66) } })
+  assert(text == ('{\n  key = { "%s" }\n}'):format(string.rep("x", 66)), text)
+  text = inspect({ key = { string.rep("x", 67) } })
+  assert(text == ('{\n  key = {\n    "%s"\n  }\n}'):format(string.rep("x", 67)), text)
+  for line in inspect({ k1 = { string.rep("x", 60) }, ["a b"] = { string.rep("y", 60) } }):gmatch("[^\n]+") do
+    assert(#line <= 80, line)
+  end
 
   -- indent = "" still breaks lines
   assert(inspect({ 1, 2 }, { width = 0, indent = "" }) == "{\n1,\n2\n}")
@@ -117,8 +140,8 @@ do
   -- sort = false keeps the table's own order: compare with next
   local u = { b = 1, a = 2, c = 3 }
   local order = {}
-  for k in next, u do order[#order + 1] = k .. " = " .. u[k] end
-  assert(inspect(u, { sort = false }) == "{ " .. table.concat(order, ", ") .. " }")
+  for k in next, u do order[#order + 1] = ("%s = %s"):format(k, u[k]) end
+  assert(inspect(u, { sort = false }) == ("{ %s }"):format(table.concat(order, ", ")))
 
   -- metatables
   local mt = { __index = { x = 1 } }
@@ -163,7 +186,7 @@ print("testing other values")
 do
   local function f () end
   local line = debug.getinfo(f, "S").linedefined
-  assert(inspect(f) == "<function " .. debug.getinfo(f, "S").short_src .. ":" .. line .. ">")
+  assert(inspect(f) == ("<function %s:%s>"):format(debug.getinfo(f, "S").short_src, line))
   assert(inspect(print):find("^<function: "))
   assert(inspect(coroutine.create(f)):find("^<thread: "))
   assert(inspect(io.stdout):find("^<file %("))
@@ -187,7 +210,7 @@ do
 
   if vec3 then
     assert(inspect(vec3(1, 2, 3)) == tostring(vec3(1, 2, 3)))
-    assert(inspect({ v = vec2(1, 2) }) == "{ v = " .. tostring(vec2(1, 2)) .. " }")
+    assert(inspect({ v = vec2(1, 2) }) == ("{ v = %s }"):format(tostring(vec2(1, 2))))
   end
 end
 
@@ -208,11 +231,25 @@ print("testing many entries")
 
 do
   local t = {}
-  for i = 1, 100000 do t["key" .. i] = i end
+  for i = 1, 100000 do t[("key%s"):format(i)] = i end
   local text = inspect(t, { indent = false })
-  assert(#text > 1000000 and text:find("key99999 = 99999", 1, true))
   -- sorted: key1, key10, key100...
-  assert(text:sub(1, 30) == "{ key1 = 1, key10 = 10, key100", text:sub(1, 30))
+  local keys = {}
+  for i = 1, 100000 do keys[i] = ("key%s"):format(i) end
+  table.sort(keys)
+  for i = 1, #keys do keys[i] = ("%s = %s"):format(keys[i], t[keys[i]]) end
+  assert(text == ("{ %s }"):format(table.concat(keys, ", ")))
+end
+
+print("testing other keys and options")
+
+do
+  local k1, k2 = {}, print
+  local text = inspect({ [k1] = 1, [k2] = 2, [true] = 3, x = 4 }, { indent = false })
+  assert(text:find("^{ x = 4, %[true%] = 3, "), text)
+  assert(text:find("%[{}%] = 1") and text:find("%[<function: [^>]+>%] = 2"), text)
+  assert(inspect({ 1 }, { depth = -1 }) == "{...}")
+  assert(inspect({ 1, 2 }, { items = -3 }) == "{ ... (2 more) }")
 end
 
 print("OK")

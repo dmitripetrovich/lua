@@ -536,11 +536,25 @@ do
 
   assert(assert(load(c))() == 10)
 
+  -- format bits of the features visible from here
+  local fmt = 0
+  if load('return $"x"') then fmt = fmt | 0x04 end   -- GRIT_POWER_INTERP
+  if load("defer end") then fmt = fmt | 0x08 end     -- GRIT_POWER_DEFER
+  local fmtmask = 0xFF & ~0x03   -- FASTCALL and IMPORT visible only with T
+  if T then
+    local function hasop (code, op)
+      return string.find(table.concat(T.listcode(load(code))), op) ~= nil
+    end
+    if hasop("math.floor(1)", "FASTCALL") then fmt = fmt | 0x01 end
+    if hasop("return m.b", "GETIMPORT") then fmt = fmt | 0x02 end
+    fmtmask = 0xFF
+  end
+
   -- check header
   local t = {string.unpack(headformat, c)}
   for i = 1, #header do
     if header[i] == "fork" then
-      assert(t[i] & ~0x0F == 0)
+      assert(t[i] & fmtmask == fmt)
     else
       assert(t[i] == header[i])
     end

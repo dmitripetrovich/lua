@@ -474,7 +474,9 @@ void luaD_hook (lua_State *L, int event, int line,
 static void callbudget (lua_State *L, void *ud) {
   global_State *g = G(L);
   UNUSED(ud);
+  lua_unlock(L);  /* as for any C function; an error leaves it locked */
   (*g->budgetf)(L, g->ud_budget);
+  lua_lock(L);
 }
 
 
@@ -502,20 +504,15 @@ void luaD_budget (lua_State *L) {
       ci->top.p = L->top.p + LUA_MINSTACK;
     g->inbudget = 1;
     L->errfunc = 0;
-    lua_unlock(L);
     status = luaD_rawrunprotected(L, callbudget, NULL);
-    lua_lock(L);
     L->errfunc = old_errfunc;
     g->inbudget = 0;
-    ci->top.p = restorestack(L, ci_top);
-    if (l_unlikely(status != LUA_OK)) {
-      StkId oldtop = restorestack(L, top);
-      setobjs2s(L, oldtop, L->top.p - 1);  /* move error object */
-      L->top.p = oldtop + 1;
+    if (l_unlikely(status != LUA_OK)) {  /* error object is on the top */
       if (status == LUA_ERRRUN)
         luaG_errormsg(L);  /* call message handler, then raise */
       luaD_throw(L, status);
     }
+    ci->top.p = restorestack(L, ci_top);
     L->top.p = restorestack(L, top);
   }
 }
@@ -1037,6 +1034,34 @@ static TStatus precover (lua_State *L, TStatus status) {
 }
 
 
+#if defined(GRIT_POWER_COHOOK)
+static void cohookf (lua_State *L, void *ud) {
+  luaD_hook(L, *cast(int *, ud), -1, 0, 0);
+}
+
+
+/*
+** Run a coroutine enter/exit hook in protected mode. An error in the
+** hook kills the coroutine with that error, as any error inside it.
+*/
+static TStatus runcohook (lua_State *L, int event, TStatus status) {
+  CallInfo *ci = L->ci;
+  ptrdiff_t top = savestack(L, L->top.p);
+  ptrdiff_t citop = savestack(L, ci->top.p);
+  TStatus hs = luaD_rawrunprotected(L, cohookf, &event);
+  if (l_likely(hs == LUA_OK))
+    return status;
+  L->ci = ci;
+  ci->top.p = restorestack(L, citop);
+  L->allowhook = 1;  /* the hook ran, so hooks were allowed */
+  L->status = hs;  /* mark thread as 'dead' */
+  luaD_seterrorobj(L, hs, restorestack(L, top));
+  ci->top.p = L->top.p;
+  return hs;
+}
+#endif
+
+
 LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs,
                                       int *nresults) {
   TStatus status;
@@ -1056,8 +1081,10 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs,
   luai_userstateresume(L, nargs);
   api_checkpop(L, (L->status == LUA_OK) ? nargs + 1 : nargs);
 #if defined(GRIT_POWER_COHOOK)
+  status = LUA_OK;
   if (l_unlikely(L->hookmask & LUA_MASKCOENTER))
-    luaD_hook(L, LUA_HOOKCOENTER, -1, 0, 0);
+    status = runcohook(L, LUA_HOOKCOENTER, status);
+  if (l_likely(status == LUA_OK)) {
 #endif
   status = luaD_rawrunprotected(L, resume, &nargs);
    /* continue running after recoverable errors */
@@ -1069,12 +1096,13 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs,
     luaD_seterrorobj(L, status, L->top.p);  /* push error message */
     L->ci->top.p = L->top.p;
   }
+#if defined(GRIT_POWER_COHOOK)
+  }
+  if (l_unlikely(L->hookmask & LUA_MASKCOEXIT))
+    status = runcohook(L, LUA_HOOKCOEXIT, status);
+#endif
   *nresults = (status == LUA_YIELD) ? L->ci->u2.nyield
                                     : cast_int(L->top.p - (L->ci->func.p + 1));
-#if defined(GRIT_POWER_COHOOK)
-  if (l_unlikely(L->hookmask & LUA_MASKCOEXIT))
-    luaD_hook(L, LUA_HOOKCOEXIT, -1, 0, 0);
-#endif
   lua_unlock(L);
   return APIstatus(status);
 }
@@ -1223,6 +1251,12 @@ static void f_parser (lua_State *L, void *ud) {
     luaD_throw(L, LUA_ERRSYNTAX);
 #else
     int fixed = 0;
+#if defined(GRIT_POWER_SANDBOX)
+    if (G(L)->sandbox) {
+      luaO_pushfstring(L, "attempting to load a binary chunk (disabled in a sandbox)");
+      luaD_throw(L, LUA_ERRSYNTAX);
+    }
+#endif
     if (strchr(mode, 'B') != NULL)
       fixed = 1;
     else

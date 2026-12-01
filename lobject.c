@@ -705,15 +705,17 @@ const char *luaO_pushvfstring (lua_State *L, const char *fmt, va_list argp) {
         break;
       }
       case 'p': {  /* a pointer */
-#if defined(LUA_SANDBOX)
-        cast_void(va_arg(argp, void *));
-        addstr2buff(&buff, "<pointer>", 9);
-#else
         char bf[LUA_N2SBUFFSZ];  /* enough space for '%p' */
         void *p = va_arg(argp, void *);
-        int len = lua_pointer2str(bf, LUA_N2SBUFFSZ, p);
-        addstr2buff(&buff, bf, cast_uint(len));
+        int len;
+#if defined(GRIT_POWER_SANDBOX)
+        if (G(L)->sandbox) {
+          addstr2buff(&buff, "<pointer>", 9);
+          break;
+        }
 #endif
+        len = lua_pointer2str(bf, LUA_N2SBUFFSZ, p);
+        addstr2buff(&buff, bf, cast_uint(len));
         break;
       }
       case 'U': {  /* an 'unsigned long' as a UTF-8 sequence */

@@ -46,9 +46,6 @@ static const char *const luaX_tokens [] = {
     "and", "break", "do", "else", "elseif",
     "end", "false", "for", "function", "global", "goto", "if",
     "in", "local",
-#if defined(GRIT_POWER_DEFER)
-    "defer",
-#endif
 #if defined(GRIT_POWER_SWITCH)
     "case", "switch",
 #endif
@@ -226,6 +223,9 @@ void luaX_setinput (lua_State *L, LexState *ls, ZIO *z, TString *source,
 #if defined(GRIT_POWER_CONTINUE)
   ls->ctnn = luaX_newstring(ls, "continue", 8);
   ls->ctnl = luaX_newstring(ls, "(continue)", 10);
+#endif
+#if defined(GRIT_POWER_DEFER)
+  ls->dfrn = luaX_newstring(ls, "defer", 5);
 #endif
 #if defined(GRIT_POWER_INTERP)
   ls->interpn = 0;

@@ -25,7 +25,8 @@ errmsg([[ ::l1:: do ::l1:: end]], "label 'l1'")
 
 
 -- jumping over variable declaration
-errmsg([[ goto l1; local aa ::l1:: ::l2:: print(3) ]], "scope of 'aa'")
+-- (';' before the label: with GRIT_POWER_NAMESPACE_SEL 'aa ::l1' is 'aa.l1')
+errmsg([[ goto l1; local aa; ::l1:: ::l2:: print(3) ]], "scope of 'aa'")
 
 errmsg([[ goto l2; global *; ::l1:: ::l2:: print(3) ]], "scope of '*'")
 

@@ -10,17 +10,17 @@
 #if defined(__cplusplus) && !defined(LUA_COMPILED_AS_HPP)
 extern "C" {
 #endif
-#include <lua.h>
-#include <lauxlib.h>
-#include <lualib.h>
-#include <lgrit_lib.h>
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+#include "lgrit_lib.h"
 #if defined(__cplusplus) && !defined(LUA_COMPILED_AS_HPP)
 }
 #endif
 
 #include "ljson.h"
 #include "ljsonlib.h"
-#include "../lcodec.h"
+#include "lcodec.h"
 
 #if !defined(LUA_JSON_TABLE_CUTOFF)
   #define LUA_JSON_TABLE_CUTOFF 11
@@ -38,22 +38,27 @@ extern "C" {
   #define LUA_JSON_DECODE_DEPTH 1000
 #endif
 
-#define LUA_JSON_DECODE_DEPTH_MAX 1000000
+#if defined(LUAI_MAXSTACK)
+  #define LUA_JSON_STACK_LIMIT LUAI_MAXSTACK
+#else
+  #define LUA_JSON_STACK_LIMIT 1000000
+#endif
+
+#define LUA_JSON_DECODE_DEPTH_MAX (LUA_JSON_STACK_LIMIT / 4)
 
 #if !defined(LUA_JSON_MAX_REPLACEMENTS)
   #define LUA_JSON_MAX_REPLACEMENTS 200
 #endif
 
 #if LUA_FLOAT_TYPE == LUA_FLOAT_FLOAT
-  #define LUA_NUMBER_FMT_LEN 7
   #define LUA_NUMBER_FMT_POW 1E7
 #elif LUA_FLOAT_TYPE == LUA_FLOAT_LONGDOUBLE
-  #define LUA_NUMBER_FMT_LEN 19
   #define LUA_NUMBER_FMT_POW 1E19
 #else
-  #define LUA_NUMBER_FMT_LEN 14
   #define LUA_NUMBER_FMT_POW 1E14
 #endif
+
+#define validdecimals(v) ((v) == -1 || ((v) > 0 && (v) <= LJSON_MAXDECIMALS))
 
 #define MAXNUMBER2STR 44
 
@@ -449,20 +454,24 @@ static void populate_key_vector (lua_State *L, int idx, KeyList *sink) {
   const size_t length = (size_t)lua_rawlen(L, idx);
   size_t i;
   for (i = 1; i <= length; ++i) {
-    const int type = lua_rawgeti(L, idx, (lua_Integer)i);
+    int type;
     json_checkstack(L, 1);
+    type = lua_rawgeti(L, idx, (lua_Integer)i);
     switch (type) {
       case LUA_TNUMBER: {
-        if (lua_isinteger(L, -1))
-          pushkey(L, sink, intkey(lua_tointeger(L, -1)), -1);
-        else
-          pushkey(L, sink, numkey(lua_tonumber(L, -1)), -1);
+        int isint = 0;
+        lua_Integer n = lua_tointegerx(L, -1, &isint);
+        Key k = isint ? intkey(n) : numkey(lua_tonumber(L, -1));
+        if (!findkey(sink, &k))
+          pushkey(L, sink, k, -1);
         break;
       }
       case LUA_TSTRING: {
         size_t len = 0;
         const char *s = lua_tolstring(L, -1, &len);
-        pushkey(L, sink, strkey(s, len), -1);
+        Key k = strkey(s, len);
+        if (!findkey(sink, &k))
+          pushkey(L, sink, k, -1);
         break;
       }
       default: {
@@ -547,7 +556,7 @@ static int handle_exception (lua_State *L, Encoder *E, int idx, int depth, const
     }
     else {
       E->replacements++;
-      encodeValue(L, E, lua_absindex(L, -2), depth + 1);
+      encodeValue(L, E, lua_absindex(L, -2), depth);
       E->replacements--;
       result = 1;
     }
@@ -557,7 +566,9 @@ static int handle_exception (lua_State *L, Encoder *E, int idx, int depth, const
 }
 
 static int encodeMetafield (lua_State *L, Encoder *E, int idx) {
-  const int type = luaL_getmetafield(L, idx, "__tojson");
+  int type;
+  json_checkstack(L, 3);
+  type = luaL_getmetafield(L, idx, "__tojson");
   if (type == LUA_TNIL)
     return 0;
   if (type == LUA_TFUNCTION) {
@@ -577,7 +588,20 @@ static int encodeMetafield (lua_State *L, Encoder *E, int idx) {
   return 1;
 }
 
-static int OrderedKey (Encoder *E, const Key *key) {
+#define LJSON_KEY_DECIMALS 400
+
+static int keyroundtrips (lua_State *L, char *buffer, const char *end, double d) {
+  int same;
+  buffer[end - buffer] = '\0';
+  json_checkstack(L, 1);
+  if (lua_stringtonumber(L, buffer) == 0)
+    return 0;
+  same = ((double)lua_tonumber(L, -1) == d);
+  lua_pop(L, 1);
+  return same;
+}
+
+static int OrderedKey (lua_State *L, Encoder *E, const Key *key) {
   if (key->kind == KEY_INTEGER) {
     char buffer[MAXNUMBER2STR];
     const char *end = ljson_i64toa((int64_t)key->i, buffer);
@@ -590,7 +614,7 @@ static int OrderedKey (Encoder *E, const Key *key) {
     if (isnaninf(d)) {
       const char *lit;
       if (!(E->flags & JSON_NAN_AND_INF))
-        return 0;
+        throwmsg(L, "error encoding key: NaN or infinity");
       if (d != d)
         lit = "NaN";
       else if (d < 0)
@@ -603,6 +627,8 @@ static int OrderedKey (Encoder *E, const Key *key) {
       end = lua_dtoa(buffer, MAXNUMBER2STR, d);
     else
       end = ljson_dtoa((E->flags & JSON_LUA_GRISU) ? lua_grisuRound(d) : d, buffer, E->w->maxdecimals);
+    if (!keyroundtrips(L, buffer, end, d))
+      end = ljson_dtoa(d, buffer, LJSON_KEY_DECIMALS);
     return ljson_write_key(E->w, buffer, (size_t)(end - buffer)) == LJSON_OK;
   }
   return ljson_write_key(E->w, key->s, key->len) == LJSON_OK;
@@ -610,6 +636,7 @@ static int OrderedKey (Encoder *E, const Key *key) {
 
 static void encode_array (lua_State *L, Encoder *E, int idx, size_t array_length, int depth) {
   size_t i;
+  json_checkstack(L, 1);
   ljson_write_start_array(E->w);
   for (i = 1; i <= array_length; ++i) {
     lua_rawgeti(L, idx, (lua_Integer)i);
@@ -647,7 +674,7 @@ static void encodeObject (lua_State *L, Encoder *E, int idx, int depth) {
         continue;
       }
     }
-    if (OrderedKey(E, &key))
+    if (OrderedKey(L, E, &key))
       encodeValue(L, E, lua_gettop(L), depth);
     lua_pop(L, 1);
   }
@@ -669,13 +696,13 @@ static void encodeOrderedObject (lua_State *L, Encoder *E, int idx, int depth, c
   ljson_write_start_object(E->w);
   for (i = 0; i < keyorder->n; i++) {
     pushkeyvalue(L, &keyorder->k[i]);
-    if (lua_gettable(L, idx) != LUA_TNIL && OrderedKey(E, &keyorder->k[i]))
+    if (lua_gettable(L, idx) != LUA_TNIL && OrderedKey(L, E, &keyorder->k[i]))
       encodeValue(L, E, lua_gettop(L), depth);
     lua_pop(L, 1);
   }
   for (i = 0; i < unordered->n; i++) {
     pushkeyvalue(L, &unordered->k[i]);
-    if (lua_gettable(L, idx) != LUA_TNIL && OrderedKey(E, &unordered->k[i]))
+    if (lua_gettable(L, idx) != LUA_TNIL && OrderedKey(L, E, &unordered->k[i]))
       encodeValue(L, E, lua_gettop(L), depth);
     lua_pop(L, 1);
   }
@@ -714,6 +741,8 @@ static void encodeTable (lua_State *L, Encoder *E, int idx, int depth) {
       initkeys(L, &unorder);
       populate_key_vector(L, order, &meta_order);
       populate_unordered_vector(L, idx, &meta_order, &unorder);
+      if (E->flags & JSON_SORT_KEYS)
+        sortkeys(L, &unorder);
       encodeOrderedObject(L, E, idx, depth, &meta_order, &unorder);
     }
     else
@@ -842,6 +871,7 @@ typedef struct Decoder {
   lua_State *L;
   lua_Integer flags;
   int nullarg, objectarg, arrayarg;
+  int stackfail;
   Anchor *anchor;
   Ctx *ctx;
   size_t depth, nctx;
@@ -911,8 +941,10 @@ static int d_key (void *ud, const char *s, size_t len) {
 
 static int d_start (Decoder *D, int inarray) {
   lua_State *L = D->L;
-  if (!lua_checkstack(L, 2))
+  if (!lua_checkstack(L, 4)) {
+    D->stackfail = 1;
     return 0;
+  }
   lua_createtable(L, 0, 0);
   lua_pushvalue(L, inarray ? D->arrayarg : D->objectarg);
   lua_setmetatable(L, -2);
@@ -1080,14 +1112,17 @@ static int json_encode (lua_State *L) {
   indent = geti(L, -1, LUA_JSON_REG_INDENT, 0);
   indent_amt = geti(L, -1, LUA_JSON_REG_INDENT_AMT, -1);
   depth = (int)geti(L, -1, LUA_JSON_REG_DEPTH, LUA_JSON_DEFAULT_DEPTH);
-  decimals = (int)geti(L, -1, LUA_JSON_REG_MAXDEC, LUA_NUMBER_FMT_LEN);
+  decimals = (int)geti(L, -1, LUA_JSON_REG_MAXDEC, -1);
   lua_pop(L, 1);
   if (lua_istable(L, 2)) {
     int has_key_order = 0, has_exception_handler = 0;
     lua_pushnil(L);
     while (lua_next(L, 2)) {
       const lua_Integer opt = json_option(L, -2);
-      lua_Integer v = lua_tointeger(L, -1);
+      int isint = 0;
+      lua_Integer v = lua_tointegerx(L, -1, &isint);
+      if (!isint && (opt == JSON_ENCODER_MAX_DEPTH || opt == JSON_ENCODER_DECIMALS || opt == JSON_ENCODER_INDENT || opt == JSON_ENCODER_INDENT_AMT))
+        return luaL_error(L, "json option '%s' expects an integer", lua_tostring(L, -2));
       switch (opt) {
         case JSON_ENCODER_MAX_DEPTH:
           if (v <= 0 || v > LUA_JSON_MAX_DEPTH)
@@ -1095,7 +1130,7 @@ static int json_encode (lua_State *L) {
           depth = (int)v;
           break;
         case JSON_ENCODER_DECIMALS:
-          if (v <= 0 || v > LJSON_MAXDECIMALS)
+          if (!validdecimals(v))
             return luaL_error(L, "invalid decimal count");
           decimals = (int)v;
           break;
@@ -1105,7 +1140,7 @@ static int json_encode (lua_State *L) {
           indent = v;
           break;
         case JSON_ENCODER_INDENT_AMT:
-          if (v < 0 || v > 255)
+          if (v < -1 || v > 255)
             return luaL_error(L, "invalid indentation amount");
           indent_amt = v;
           break;
@@ -1152,7 +1187,7 @@ static int json_encode (lua_State *L) {
   }
   if (flags & JSON_NAN_AND_INF)
     w.flags |= LJSON_WRITE_NAN_INF;
-  w.maxdecimals = decimals;
+  w.maxdecimals = (decimals < 0) ? LJSON_MAXDECIMALS : decimals;
   E.flags = flags;
   E.max_depth = depth;
   E.error_handler_idx = error_handler_idx;
@@ -1188,13 +1223,14 @@ static int json_decode (lua_State *L) {
   position = lcodec_optsizet(L, 2, 1);
   D.L = L;
   D.flags = flags;
+  D.stackfail = 0;
   D.nullarg = (lua_gettop(L) >= 3) ? 3 : -1;
   D.objectarg = lua_istable(L, 4) ? 4 : -1;
   D.arrayarg = lua_istable(L, 5) ? 5 : -1;
   if (len == 0) {
     lua_pushnil(L);
-    lua_pushinteger(L, 0);
-    lua_pushfstring(L, "%s (%d)", ljson_errormessage(LJSON_ERROR_DOCUMENT_EMPTY), 0);
+    lua_pushinteger(L, 1);
+    lua_pushfstring(L, "%s (%d)", ljson_errormessage(LJSON_ERROR_DOCUMENT_EMPTY), 1);
     return 3;
   }
   else if (position == 0 || position > len)
@@ -1225,9 +1261,11 @@ static int json_decode (lua_State *L) {
   error = ljson_parse(&r, contents + (position - 1), len - (position - 1), &decode_handler, &D, &offset);
   freeanchor(&anchor);
 
-  offset += position - 1;
+  offset += position;
   if (error != LJSON_OK) {
     lua_settop(L, top);
+    if (D.stackfail)
+      return luaL_error(L, "json data too deeply nested for the Lua stack (%I)", (LUAI_UACINT)offset);
 #if defined(LUA_JSON_EXPLICIT)
     lua_pushfstring(L, "%s (%I)", ljson_errormessage(error), (LUAI_UACINT)offset);
     return lua_error(L);
@@ -1238,7 +1276,7 @@ static int json_decode (lua_State *L) {
     return 3;
 #endif
   }
-  lua_pushinteger(L, 1 + (lua_Integer)offset);
+  lua_pushinteger(L, (lua_Integer)offset);
   luaL_checkhook(L, len);
   return 2;
 }
@@ -1262,12 +1300,12 @@ static int json_setoption (lua_State *L) {
       break;
     case JSON_ENCODER_INDENT_AMT:
       v = luaL_checkinteger(L, 2);
-      luaL_argcheck(L, v >= 0 && v <= 255, 2, "invalid indentation amount");
+      luaL_argcheck(L, v >= -1 && v <= 255, 2, "invalid indentation amount");
       seti(L, -1, LUA_JSON_REG_INDENT_AMT, v);
       break;
     case JSON_ENCODER_DECIMALS:
       v = luaL_checkinteger(L, 2);
-      luaL_argcheck(L, v > 0 && v <= LJSON_MAXDECIMALS, 2, "invalid decimal count");
+      luaL_argcheck(L, validdecimals(v), 2, "invalid decimal count");
       seti(L, -1, LUA_JSON_REG_MAXDEC, v);
       break;
     case JSON_DECODER_PRESET:
@@ -1308,7 +1346,7 @@ static int json_getoption (lua_State *L) {
       lua_pushinteger(L, (v >= 0) ? v : (geti(L, -1, LUA_JSON_REG_INDENT, 0) == 0) ? 4 : 1);
       break;
     case JSON_ENCODER_DECIMALS:
-      lua_pushinteger(L, geti(L, -1, LUA_JSON_REG_MAXDEC, LUA_NUMBER_FMT_LEN));
+      lua_pushinteger(L, geti(L, -1, LUA_JSON_REG_MAXDEC, -1));
       break;
     case JSON_DECODER_MAX_DEPTH:
       lua_pushinteger(L, geti(L, -1, LUA_JSON_REG_DECODE_DEPTH, LUA_JSON_DECODE_DEPTH));

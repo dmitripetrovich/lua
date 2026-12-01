@@ -111,7 +111,8 @@ for k,v in ipairs{true,false,true,false} do
 end
 assert(i == 4)
 
--- iterator function is always the same
+-- iterator function is always the same (with GRIT_COMPAT_IPAIRS, the
+-- same for all tables without '__index'; those with it get another one)
 assert(type(ipairs{}) == 'function' and ipairs{} == ipairs{})
 
 
@@ -121,6 +122,10 @@ do   -- overflow (must wrap-around)
   assert(k == math.mininteger and v == 10)
   k, v = f({[math.mininteger] = 10}, k)
   assert(k == nil)
+  -- again with the iterator for tables with '__index'
+  f = ipairs(setmetatable({}, {__index = {}}))
+  k, v = f({[math.mininteger] = 10}, math.maxinteger)
+  assert(k == math.mininteger and v == 10)
 end
 
 
@@ -906,7 +911,8 @@ assert(x == 5)
 
 
 
--- testing __pairs and __ipairs metamethod
+-- testing __pairs metamethod (and ipairs with '__index'; '__ipairs',
+-- from GRIT_COMPAT_IPAIRS, is tested in ext.lua)
 a = {}
 do
   local x,y,z = pairs(a)
@@ -971,6 +977,269 @@ do
   co(1)    -- continue after yield
   assert(res[1] == 30 and res[2] == 20 and res[3] == 10 and #res == 3)
 
+end
+
+
+print("testing yields inside generic 'for' loops")
+
+local debug = require "debug"
+
+do   -- yields in the loop body; changes and collections between resumes
+  local function mktable ()
+    local t = {}
+    for i = 1, 20 do t[i] = i end
+    for i = 1, 20 do t["k" .. i] = i end
+    return t
+  end
+  local function wrapnext (t, k) return next(t, k) end
+  local loops = {
+    function (t) for k, v in pairs(t) do coroutine.yield(k, v) end end,
+    function (t) for k, v in next, t do coroutine.yield(k, v) end end,
+    function (t) for k, v in next, t, nil do coroutine.yield(k, v) end end,
+    function (t) for k, v in wrapnext, t do coroutine.yield(k, v) end end,
+  }
+  local function run (loop, mode, hook)
+    local oldm = mode and collectgarbage(mode)
+    local t = mktable()
+    local co = coroutine.create(loop)
+    local seen, gone = {}, {}
+    local _, k, v = coroutine.resume(co, t)
+    local n = 0
+    while k ~= nil do
+      n = n + 1
+      assert(not gone[k] and v == t[k])
+      seen[#seen + 1] = tostring(k) .. "=" .. tostring(v)
+      collectgarbage()
+      local nk = next(t, k)
+      if nk ~= nil then
+        t[nk] = "x" .. n   -- change a key not yet visited
+        local nk2 = next(t, nk)
+        if nk2 ~= nil and n % 3 == 0 then t[nk2] = nil; gone[nk2] = true end
+      end
+      if n % 4 == 0 then t[k] = nil; gone[k] = true end   -- clear the current key
+      if hook and n == 5 then debug.sethook(co, function () end, "", 1) end
+      if hook and n == 15 then debug.sethook(co) end
+      _, k, v = coroutine.resume(co)
+    end
+    assert(coroutine.status(co) == "dead")
+    if oldm then collectgarbage(oldm) end
+    return table.concat(seen, ",")
+  end
+  local ref = run(loops[4])
+  assert(#ref > 0)
+  for i, loop in ipairs(loops) do
+    assert(run(loop) == ref)
+    assert(run(loop, "generational") == ref)
+    assert(run(loop, nil, true) == ref)
+  end
+end
+
+
+do   -- ipairs with yields, changes between resumes and __index
+  local function run (t, f)
+    local co = coroutine.wrap(function ()
+      for i, v in ipairs(t) do coroutine.yield(i, v) end
+      return "end"
+    end)
+    local res = {}
+    while true do
+      local i, v = co()
+      if i == "end" then break end
+      res[#res + 1] = v
+      collectgarbage()
+      if f then f(t, i) end
+    end
+    return table.concat(res, " ")
+  end
+  local function change (t, i)
+    if t[i + 1] then t[i + 1] = t[i + 1] * 10 end
+    if i == 4 then t[7] = nil end
+  end
+  assert(run({1, 2, 3, 4, 5, 6, 7, 8}, change) == "1 20 30 40 50 60")
+  local mt = {__index = function (t, k) if k <= 6 then return k * 100 end end}
+  local t = setmetatable({1, 2, 3}, mt)
+  assert(run(t) == "1 2 3 400 500 600")
+  t = setmetatable({1, 2, 3}, mt)
+  assert(run(t, function (t, i) if i == 4 then t[5] = 5 end end) == "1 2 3 400 5 600")
+  -- __index called by 'ipairs' cannot yield (as in standard Lua)
+  local y = setmetatable({1}, {__index = function (t, k)
+    if k == 2 then coroutine.yield("in") return 2 end
+  end})
+  local co = coroutine.create(function () for i, v in ipairs(y) do end end)
+  local ok, msg = coroutine.resume(co)
+  assert(not ok and string.find(msg, "yield across"))
+end
+
+
+do   -- __pairs and __ipairs that yield or hand back a table to traverse
+  local inner = {10, 20, 30, a = 40}
+  local p = setmetatable({}, {__pairs = function (t)
+    local x = coroutine.yield("pairs")
+    return next, inner, nil, x
+  end})
+  local co = coroutine.wrap(function ()
+    local sum = 0
+    for k, v in pairs(p) do sum = sum + coroutine.yield(v) end
+    return "sum", sum
+  end)
+  assert(co() == "pairs")
+  local got, total = {}, 0
+  local v, total2 = co(nil)
+  while v ~= "sum" do
+    got[#got + 1] = v
+    collectgarbage()
+    if v == 10 then inner.a = 400 end
+    total = total + v
+    v, total2 = co(v)
+  end
+  assert(#got == 4 and total2 == total)
+  table.sort(got)
+  assert(table.concat(got, " ") == "10 20 30 400")
+
+  local IPAIRS = select(2, ipairs(setmetatable({}, {__ipairs = function ()
+                   return print, 1, 2 end}))) == 1
+  if IPAIRS then
+    local proxy = setmetatable({}, {__ipairs = function (t) return ipairs(inner) end})
+    local co = coroutine.wrap(function ()
+      local r = {}
+      for i, v in ipairs(proxy) do r[#r + 1] = coroutine.yield(v) end
+      return table.concat(r, " ")
+    end)
+    local v = co()
+    while type(v) == "number" do collectgarbage(); v = co(v + 1) end
+    assert(v == "11 21 31")
+    -- __ipairs is called without a continuation: it cannot yield
+    local y = setmetatable({}, {__ipairs = function (t)
+      coroutine.yield(); return ipairs(inner) end})
+    local co = coroutine.create(function () for i in ipairs(y) do end end)
+    local ok, msg = coroutine.resume(co)
+    assert(not ok and string.find(msg, "yield across"))
+  end
+end
+
+
+do   -- debug.getlocal and debug.setlocal on a suspended loop
+  local function loopco (iter, t)
+    return coroutine.create(function ()
+      for k, v in iter(t) do coroutine.yield(k, v) end
+      return "end"
+    end)
+  end
+  local t = {}
+  for i = 1, 10 do t[i] = i * 10 end
+  for _, iter in ipairs({pairs, ipairs, function (t) return next, t end}) do
+    local co = loopco(iter, t)
+    local _, k, v = coroutine.resume(co)
+    assert(k == 1 and v == 10)
+    local names = {}
+    for i = 1, 5 do names[i] = debug.getlocal(co, 1, i) end
+    assert(names[4] == "k" and names[5] == "v")
+    local _, f = debug.getlocal(co, 1, 1)
+    local _, s = debug.getlocal(co, 1, 2)
+    local _, c = debug.getlocal(co, 1, 3)
+    assert(s == t and c == nil and type(f) == "function")
+    assert(select(2, debug.getlocal(co, 1, 4)) == 1)
+    assert(debug.setlocal(co, 1, 4, 7) == "k")
+    collectgarbage()
+    local res = {}
+    while true do
+      local _, k, v = coroutine.resume(co)
+      if k == "end" then break end
+      res[#res + 1] = k .. ":" .. v
+    end
+    assert(table.concat(res, " ") == "8:80 9:90 10:100")
+  end
+  -- changing the state: the loop goes on over the new table
+  local t2 = {}
+  for i = 1, 10 do t2[i] = -i end
+  for _, iter in ipairs({pairs, ipairs}) do
+    local co = loopco(iter, t)
+    coroutine.resume(co); coroutine.resume(co)
+    assert(debug.setlocal(co, 1, 2, t2) == "(for state)")
+    local _, k, v = coroutine.resume(co)
+    assert(k == 3 and v == -3)
+    -- changing 'v' does not change the traversal
+    assert(debug.setlocal(co, 1, 5, "x") == "v")
+    _, k, v = coroutine.resume(co)
+    assert(k == 4 and v == -4)
+  end
+end
+
+
+do   -- closing a coroutine suspended inside loops
+  local log = {}
+  local function closer (name)
+    return setmetatable({}, {__close = function () log[#log + 1] = name end})
+  end
+  local t = {1, 2, 3, x = 4}
+  local cp = setmetatable({}, {__pairs = function (p)
+    return next, t, nil, closer("pairs")
+  end})
+  local co = coroutine.create(function ()
+    local a <close> = closer("outer")
+    for k in pairs(t) do
+      for i in ipairs(t) do
+        for k2 in pairs(cp) do
+          for k3, v3 in next, t, nil, closer("next") do
+            coroutine.yield(k3)
+          end
+        end
+      end
+    end
+  end)
+  assert(coroutine.resume(co))
+  collectgarbage()
+  t.x = nil
+  assert(coroutine.resume(co))
+  assert(coroutine.close(co) and coroutine.status(co) == "dead")
+  assert(table.concat(log, " ") == "next pairs outer")
+  -- a loop with nothing to close
+  co = coroutine.create(function ()
+    for k in pairs(t) do coroutine.yield(k) end
+  end)
+  coroutine.resume(co)
+  assert(coroutine.close(co) and coroutine.status(co) == "dead")
+  -- an error from a closing value while closing
+  co = coroutine.create(function ()
+    for k in next, t, nil, setmetatable({}, {__close = function ()
+      error("in close") end}) do
+      for i in ipairs(t) do coroutine.yield(i) end
+    end
+  end)
+  coroutine.resume(co)
+  local ok, msg = coroutine.close(co)
+  assert(not ok and string.find(msg, "in close"))
+end
+
+
+do   -- a weak table losing entries while a loop over it is suspended
+  local function run (iter)
+    local keep = {}
+    local w = setmetatable({}, {__mode = "v"})
+    for i = 1, 20 do
+      local o = {i}
+      w[i] = o; w["k" .. i] = o
+      if i % 2 == 1 then keep[i] = o end
+    end
+    local co = coroutine.wrap(function ()
+      for k, v in iter(w) do coroutine.yield(k, v) end
+    end)
+    local seen = {}
+    local k, v = co()
+    seen[1] = k
+    local first = v
+    collectgarbage()   -- drops every even entry (except the current one)
+    k, v = co()
+    while k ~= nil do
+      assert(v[1] % 2 == 1 or v == first)
+      seen[#seen + 1] = k
+      k, v = co()
+    end
+    return #seen
+  end
+  local n = run(pairs)
+  assert(n == run(function (t) return function (t, k) return next(t, k) end, t end))
+  assert(n >= 20 and n <= 22)
 end
 
 print"OK"

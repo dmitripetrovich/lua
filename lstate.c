@@ -391,8 +391,13 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud, unsigned seed) {
   g->basebudget = g->budget = MAX_LMEM;
 #endif
   g->seed = seed;
-#if defined(LUA_SANDBOX)
+#if defined(GRIT_POWER_SANDBOX)
   g->opaqueid = 0;
+#if defined(LUA_SANDBOX)
+  g->sandbox = 1;
+#else
+  g->sandbox = 0;
+#endif
 #endif
   g->gcstp = GCSTPGC;  /* no GC while building state */
   g->strt.size = g->strt.nuse = 0;

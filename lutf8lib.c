@@ -50,8 +50,7 @@ static lua_Integer u_posrelat (lua_Integer pos, size_t len) {
 ** bytes (count == 0).
 */
 static const char *utf8_decode (const char *s, l_uint32 *val, int strict) {
-  static const l_uint32 limits[] =
-        {~(l_uint32)0, 0x80, 0x800, 0x10000u, 0x200000u, 0x4000000u};
+  static const l_uint32 limits[] = {~(l_uint32)0, 0x80, 0x800, 0x10000u, 0x200000u, 0x4000000u};
   unsigned int c = (unsigned char)s[0];
   l_uint32 res = 0;  /* final result */
   if (c < 0x80)  /* ASCII? */
@@ -315,6 +314,133 @@ static int utf16len (lua_State *L) {
 #endif
 
 
+#if defined(GRIT_POWER_UTF8X)
+#include "lutf8width.h"
+
+/* end of the character at 'p', or an error for an invalid sequence */
+static const char *utf8_step (lua_State *L, const char *s, const char *p, const char *end, int lax) {
+  const char *next = utf8_decode(p, NULL, !lax);
+  if (next == NULL || next > end)
+    luaL_error(L, "%s at byte %I", MSGInvalid, (LUAI_UACINT)(p - s + 1));
+  return next;
+}
+
+
+/*
+** utf8.sub(s, i [, j [, lax]]) --> the characters from i to j, counted
+** as 'string.sub' counts bytes (negative positions count from the end)
+*/
+static int utf8sub (lua_State *L) {
+  size_t len;
+  const char *s = luaL_checklstring(L, 1, &len);
+  lua_Integer i = luaL_checkinteger(L, 2);
+  lua_Integer j = luaL_optinteger(L, 3, -1);
+  int lax = lua_toboolean(L, 4);
+  const char *end = s + len, *p, *start;
+  lua_Integer n = 0, k;
+  for (p = s; p < end; p = utf8_step(L, s, p, end, lax))
+    n++;
+  luaL_checkhook(L, n);
+  if (i < 0)
+    i = (i < -n) ? 1 : n + i + 1;
+  else if (i == 0)
+    i = 1;
+  if (j < 0)
+    j = (j < -n) ? 0 : n + j + 1;
+  else if (j > n)
+    j = n;
+  if (i > j) {
+    lua_pushliteral(L, "");
+    return 1;
+  }
+  for (p = s, k = 1; k < i; k++)
+    p = utf8_step(L, s, p, end, lax);
+  for (start = p; k <= j; k++)
+    p = utf8_step(L, s, p, end, lax);
+  lua_pushlstring(L, start, (size_t)(p - start));
+  return 1;
+}
+
+
+/* utf8.reverse(s [, lax]) --> the characters of 's' in reverse order */
+static int utf8reverse (lua_State *L) {
+  size_t len;
+  const char *s = luaL_checklstring(L, 1, &len);
+  int lax = lua_toboolean(L, 2);
+  const char *end = s + len, *p = s;
+  luaL_Buffer b;
+  char *out = luaL_buffinitsize(L, &b, len);
+  while (p < end) {
+    const char *q = utf8_step(L, s, p, end, lax);
+    memcpy(out + (len - (size_t)(q - s)), p, (size_t)(q - p));
+    p = q;
+  }
+  luaL_checkhook(L, len);
+  luaL_pushresultsize(&b, len);
+  return 1;
+}
+
+
+static int utf8_inranges (const Utf8Range *r, size_t n, l_uint32 c) {
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (c < r[mid].first)
+      hi = mid;
+    else if (c > r[mid].last)
+      lo = mid + 1;
+    else
+      return 1;
+  }
+  return 0;
+}
+
+
+/* columns a terminal gives code point 'c' */
+static int utf8_cpwidth (l_uint32 c) {
+  if (c >= 0x20 && c < 0x7F)
+    return 1;
+  if (utf8_inranges(utf8_zero, sizeof(utf8_zero) / sizeof(utf8_zero[0]), c))
+    return 0;
+  if (utf8_inranges(utf8_wide, sizeof(utf8_wide) / sizeof(utf8_wide[0]), c))
+    return 2;
+  return 1;
+}
+
+
+/*
+** utf8.width(s [, lax]) or utf8.width(codepoint) --> the columns the
+** text takes in a terminal: 2 for wide characters (CJK, emoji), 0 for
+** controls, combining marks and other zero-width characters, else 1
+*/
+static int utf8width (lua_State *L) {
+  if (lua_type(L, 1) == LUA_TNUMBER) {
+    lua_Unsigned code = (lua_Unsigned)luaL_checkinteger(L, 1);
+    luaL_argcheck(L, code <= MAXUTF, 1, "value out of range");
+    lua_pushinteger(L, utf8_cpwidth((l_uint32)code));
+  }
+  else {
+    size_t len;
+    const char *s = luaL_checklstring(L, 1, &len);
+    int lax = lua_toboolean(L, 2);
+    const char *end = s + len, *p = s;
+    lua_Integer w = 0;
+    while (p < end) {
+      l_uint32 code;
+      const char *q = utf8_decode(p, &code, !lax);
+      if (q == NULL || q > end)
+        return luaL_error(L, "%s at byte %I", MSGInvalid, (LUAI_UACINT)(p - s + 1));
+      w += utf8_cpwidth(code);
+      p = q;
+    }
+    luaL_checkhook(L, len);
+    lua_pushinteger(L, w);
+  }
+  return 1;
+}
+#endif
+
+
 static int iter_aux (lua_State *L, int strict) {
   size_t len;
   const char *s = luaL_checklstring(L, 1, &len);
@@ -369,6 +495,11 @@ static const luaL_Reg funcs[] = {
   {"strlenutf8", utflen},
   {"strcmputf8i", strcmputf8i},
   {"len16", utf16len},
+#endif
+#if defined(GRIT_POWER_UTF8X)
+  {"sub", utf8sub},
+  {"reverse", utf8reverse},
+  {"width", utf8width},
 #endif
   {"codes", iter_codes},
   /* placeholders */

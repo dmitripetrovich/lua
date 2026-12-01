@@ -38,7 +38,7 @@ local function checksyntax (prog, extra, token, line)
   local pt = string.format([[^%%[string ".*"%%]:%d: .- near %s$]],
                            line, token)
   assert(string.find(msg, pt))
-  assert(string.find(msg, msg, 1, true))
+  assert(string.find(msg, extra, 1, true))
 end
 
 
@@ -302,7 +302,12 @@ checkmessage("(io.write or print){}", "io.write")
 checkmessage("(collectgarbage or print){}", "collectgarbage")
 
 -- errors in functions without debug info
-do
+if not pcall(function ()   -- no binary chunks (LUA_NO_BYTECODE)?
+  assert(load(string.dump(function () end)))
+end) then
+  (Message or print)
+    ('\n >>> binary chunks not available: skipping tests for stripped code <<<\n')
+else
   local f = function (a) return a + 1 end
   f = assert(load(string.dump(f, true)))
   assert(f(3) == 4)

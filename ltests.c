@@ -2283,6 +2283,234 @@ static int nonblock (lua_State *L) {
 /* }====================================================== */
 
 
+/*
+** {======================================================
+** Host APIs of the power patches: budget, GC pacing, allowance,
+** undump hook, coroutine hooks and prototypes
+** =======================================================
+*/
+
+#if defined(GRIT_POWER_BUDGET)
+static const char budgetkey = 0;
+static int budgetcalls = 0;
+
+/* the budget function: counts its calls through 'ud' and runs the
+   Lua function T.setbudget registered, if any */
+static void budgetf (lua_State *L, void *ud) {
+  (*cast(int *, ud))++;
+  if (lua_rawgetp(L, LUA_REGISTRYINDEX, &budgetkey) == LUA_TFUNCTION)
+    lua_call(L, 0, 0);
+  else
+    lua_pop(L, 1);
+}
+
+/* T.setbudget([steps [, f]]) -> calls since the last T.setbudget */
+static int setbudget (lua_State *L) {
+  int steps = cast_int(luaL_optinteger(L, 1, 0));
+  lua_settop(L, 2);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &budgetkey);
+  lua_setbudget(L, (steps > 0) ? budgetf : NULL, &budgetcalls, steps);
+  lua_pushinteger(L, budgetcalls);
+  budgetcalls = 0;
+  return 1;
+}
+#endif
+
+
+#if defined(GRIT_POWER_GCPACE)
+/* says the time is up on its 'n'th call */
+static int pacedone (void *ud) {
+  return --(*cast(int *, ud)) <= 0;
+}
+
+/* T.gcpace(n) -> lua_gcpace's result, how many times 'done' was asked */
+static int gcpace (lua_State *L) {
+  int n = cast_int(luaL_checkinteger(L, 1));
+  int left = n;
+  int res = lua_gcpace(L, pacedone, &left);
+  lua_pushinteger(L, res);
+  lua_pushinteger(L, n - left);
+  return 2;
+}
+#endif
+
+
+#if defined(GRIT_POWER_ALLOWANCE)
+static size_t allowedbytes = 0;
+static unsigned long allowedbase = 0;
+
+/* what is left of 'allowedbytes' after what was allocated since it was set */
+static size_t allowancef (void *ud) {
+  Memcontrol *mc = cast(Memcontrol *, ud);
+  size_t used = (mc->total > allowedbase) ? cast_sizet(mc->total - allowedbase) : 0;
+  return (used < allowedbytes) ? allowedbytes - used : 0;
+}
+
+/* T.setallowance([bytes]): from now on, Lua may allocate 'bytes' more; nil removes it */
+static int setallowance (lua_State *L) {
+  if (lua_isnoneornil(L, 1))
+    lua_setallowance(L, NULL);
+  else {
+    allowedbytes = cast_sizet(luaL_checkinteger(L, 1));
+    allowedbase = l_memcontrol.total;
+    lua_setallowance(L, allowancef);
+  }
+  return 0;
+}
+
+/* T.allows(size) -> lua_allows(L, size) */
+static int allows (lua_State *L) {
+  lua_pushboolean(L, lua_allows(L, cast_sizet(luaL_checkinteger(L, 1))));
+  return 1;
+}
+#endif
+
+
+/*
+** T.limitstate(limit, code) -> ok, result or message, bytes used, all freed
+** (runs 'code' in a new luaL_newstatelimit state once its libraries are open)
+*/
+static int limitstate (lua_State *L) {
+  luaL_MemLimit m;
+  size_t limit = cast_sizet(luaL_checkinteger(L, 1));
+  const char *code = luaL_checkstring(L, 2);
+  lua_State *L1;
+  int status;
+  m.limit = 0;
+  L1 = luaL_newstatelimit(&m);
+  if (L1 == NULL)
+    return luaL_error(L, "cannot create state");
+  luaL_openlibs(L1);
+  m.limit = limit;
+  status = luaL_loadstring(L1, code);
+  if (status == LUA_OK)
+    status = lua_pcall(L1, 0, 1, 0);
+  lua_pushboolean(L, status == LUA_OK);
+  lua_pushstring(L, luaL_tolstring(L1, -1, NULL));
+  lua_pushinteger(L, cast_Integer(m.used));
+  m.limit = 0;
+  lua_close(L1);
+  lua_pushboolean(L, m.used == 0);
+  return 4;
+}
+
+
+#if defined(GRIT_POWER_SANDBOX)
+/* T.sandbox([on]) -> whether the state was sandboxed (then sets it) */
+static int sandbox (lua_State *L) {
+  int was = lua_getsandbox(L);
+  if (!lua_isnone(L, 1))
+    lua_setsandbox(L, lua_toboolean(L, 1));
+  lua_pushboolean(L, was);
+  return 1;
+}
+
+/* T.sandboxstate(code) -> ok, result or message (in a new sandboxed state) */
+static int sandboxstate (lua_State *L) {
+  const char *code = luaL_checkstring(L, 1);
+  lua_State *L1 = luaL_newstate();
+  int status;
+  if (L1 == NULL)
+    return luaL_error(L, "cannot create state");
+  lua_setsandbox(L1, 1);
+  luaL_openlibs(L1);
+  status = luaL_loadstring(L1, code);
+  if (status == LUA_OK)
+    status = lua_pcall(L1, 0, 1, 0);
+  lua_pushboolean(L, status == LUA_OK);
+  lua_pushstring(L, luaL_tolstring(L1, -1, NULL));
+  lua_close(L1);
+  return 2;
+}
+#endif
+
+
+#if defined(GRIT_POWER_UNDUMPHOOK)
+#include "lundump.h"
+
+static int undumpreject = 0;
+static size_t undumpsize = 0;
+static int undumpsigned = 0;
+
+static int undumphook (const char *p, size_t n) {
+  undumpsize = n;
+  undumpsigned = (n > 0 && p[0] == LUA_SIGNATURE[0]);
+  return !undumpreject;
+}
+
+/*
+** T.undumphook(["accept" | "reject"]) -> the size of the last chunk the
+** hook saw and whether it started with the binary signature; no
+** argument removes the hook
+*/
+static int setundumphook (lua_State *L) {
+  static const char *const modes[] = {"accept", "reject", NULL};
+  if (lua_isnoneornil(L, 1))
+    pUndumpHook = NULL;
+  else {
+    undumpreject = luaL_checkoption(L, 1, NULL, modes);
+    pUndumpHook = undumphook;
+  }
+  lua_pushinteger(L, cast_Integer(undumpsize));
+  lua_pushboolean(L, undumpsigned);
+  undumpsize = 0;
+  undumpsigned = 0;
+  return 2;
+}
+#endif
+
+
+#if defined(GRIT_POWER_COHOOK)
+/* appends "enter" or "exit" to the registry's COHOOK list */
+static void cohookf (lua_State *L, lua_Debug *ar) {
+  if (lua_getfield(L, LUA_REGISTRYINDEX, "COHOOK") == LUA_TTABLE) {
+    lua_pushstring(L, (ar->event == LUA_HOOKCOENTER) ? "enter" : "exit");
+    lua_rawseti(L, -2, cast_Integer(lua_rawlen(L, -2)) + 1);
+  }
+  lua_pop(L, 1);
+}
+
+/* T.cohook(co [, list]): records co's enter/exit events into 'list' */
+static int cohook (lua_State *L) {
+  lua_State *co = lua_tothread(L, 1);
+  luaL_argcheck(L, co != NULL, 1, "coroutine expected");
+  if (lua_isnoneornil(L, 2))
+    lua_sethook(co, NULL, 0, 0);
+  else {
+    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_pushvalue(L, 2);
+    lua_setfield(L, LUA_REGISTRYINDEX, "COHOOK");
+    lua_sethook(co, cohookf, LUA_MASKCOENTER | LUA_MASKCOEXIT, 0);
+  }
+  return 0;
+}
+#endif
+
+
+#if defined(GRIT_POWER_GAMELUA)
+/* T.toprotos(f) -> how many closures lua_toprotos pushed, then them */
+static int toprotos (lua_State *L) {
+  int n;
+  lua_settop(L, 1);
+  n = lua_toprotos(L, 1);
+  lua_pushinteger(L, n);
+  lua_insert(L, 2);
+  return n + 1;
+}
+
+/* T.getvalue(v) -> whether lua_getvalue finds 'v' as the stack has it */
+static int getvalue (lua_State *L) {
+  const TValue *o;
+  luaL_checkany(L, 1);
+  o = lua_getvalue(L, 1);
+  lua_pushboolean(L, o == s2v(L->ci->func.p + 1));
+  return 1;
+}
+#endif
+
+/* }====================================================== */
+
+
 
 static const struct luaL_Reg tests_funcs[] = {
   {"checkmemory", lua_checkmemory},
@@ -2337,6 +2565,31 @@ static const struct luaL_Reg tests_funcs[] = {
   {"externKstr", externKstr},
   {"externstr", externstr},
   {"nonblock", nonblock},
+#if defined(GRIT_POWER_BUDGET)
+  {"setbudget", setbudget},
+#endif
+#if defined(GRIT_POWER_GCPACE)
+  {"gcpace", gcpace},
+#endif
+#if defined(GRIT_POWER_ALLOWANCE)
+  {"setallowance", setallowance},
+  {"limitstate", limitstate},
+#if defined(GRIT_POWER_SANDBOX)
+  {"sandbox", sandbox},
+  {"sandboxstate", sandboxstate},
+#endif
+  {"allows", allows},
+#endif
+#if defined(GRIT_POWER_UNDUMPHOOK)
+  {"undumphook", setundumphook},
+#endif
+#if defined(GRIT_POWER_COHOOK)
+  {"cohook", cohook},
+#endif
+#if defined(GRIT_POWER_GAMELUA)
+  {"toprotos", toprotos},
+  {"getvalue", getvalue},
+#endif
   {NULL, NULL}
 };
 

@@ -1,7 +1,7 @@
-#ifndef ljsonlib_h
-#define ljsonlib_h
+#ifndef lmsgpacklib_h
+#define lmsgpacklib_h
 
-#include <lua.h>
+#include "lua.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -11,9 +11,9 @@ extern "C" {
   #define LUAMOD_API LUALIB_API
 #endif
 
-#define LUA_JSON_LIBNAME "json"
+#define LUA_MSGPACK_LIBNAME "msgpack"
 
-LUAMOD_API int (luaopen_json) (lua_State *L);
+LUAMOD_API int (luaopen_msgpack) (lua_State *L);
 
 #if defined(__cplusplus)
 }

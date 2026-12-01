@@ -66,7 +66,7 @@ do  print("steps")
   end
 
 
-  if not _port then
+  do
     collectgarbage"stop"
     assert(dosteps(10) < dosteps(2))
     collectgarbage"restart"
@@ -201,7 +201,7 @@ do
 end
 
 
-if not _port then
+do
   -- test the pace of the collector
   collectgarbage(); collectgarbage()
   local x = gcinfo()
@@ -475,6 +475,111 @@ do   -- tests for string keys in weak tables
   -- make sure will not try to compare with dead key
   assert(a[string.rep("b", 100)] == undef)
   assert(collectgarbage("count") <= m + 1)   -- everything collected
+end
+
+
+if string.blob or vec3 then
+  print("testing blobs and matrices in weak tables")
+  local function count (t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+  end
+  for _, mode in ipairs({"incremental", "generational"}) do
+    local oldm = collectgarbage(mode)
+    local wv = setmetatable({}, {__mode = "v"})
+    local wk = setmetatable({}, {__mode = "k"})
+    local wkv = setmetatable({}, {__mode = "kv"})
+    local keep = {}
+    local nv, nk, nkv = 0, 0, 0   -- entries left once 'keep' goes
+    if string.blob then
+      local b = string.blob("kept")
+      keep[#keep + 1] = b
+      wv.blob, wv.gone = b, string.blob("gone")
+      wv.str = string.rep("s", 50)   -- strings are values
+      wk[b] = 1; wk[string.blob("gone")] = 2
+      wkv[b] = b; wkv[string.blob("x")] = string.blob("x")
+      wkv[string.blob("y")] = 1; wkv[3] = string.blob("z")
+      nv = nv + 1
+    end
+    if vec3 then
+      local m = mat4(2)
+      keep[#keep + 1] = m
+      wv.mat, wv.mat3, wv.mat2 = m, mat3(), mat2()
+      wv.vec, wv.quat = vec3(1, 2, 3), quat(1, 0, 0, 0)
+      wk[m] = 3; wk[mat2()] = 4
+      wk[vec3(1, 2, 3)] = 5; wk[quat(1, 0, 0, 0)] = 6
+      wkv[m] = m; wkv[mat4()] = vec4(1); wkv[vec4(1)] = mat4()
+      wkv[vec2(1, 2)] = quat(1, 0, 0, 0)
+      nv, nk, nkv = nv + 2, nk + 2, nkv + 1
+    end
+    collectgarbage()
+    if string.blob then
+      assert(wv.blob == keep[1] and wv.gone == nil and wv.str == string.rep("s", 50))
+      assert(wk[keep[1]] == 1 and wkv[keep[1]] == keep[1] and wkv[3] == nil)
+      for k, v in pairs(wk) do assert(not string.isblob(k) or k == keep[1]) end
+    end
+    if vec3 then
+      local m = keep[#keep]
+      assert(rawequal(wv.mat, m) and wv.mat3 == nil and wv.mat2 == nil)
+      assert(wv.vec == vec3(1, 2, 3) and wv.quat == quat(1, 0, 0, 0))
+      assert(wk[m] == 3 and wk[vec3(1, 2, 3)] == 5 and wk[quat(1, 0, 0, 0)] == 6)
+      assert(rawequal(wkv[m], m) and wkv[vec4(1)] == nil)
+      assert(wkv[vec2(1, 2)] == quat(1, 0, 0, 0))
+      for k in pairs(wk) do assert(type(k) ~= "matrix" or rawequal(k, m)) end
+    end
+    assert(count(wv) == nv + #keep and count(wk) == nk + #keep)
+    assert(count(wkv) == nkv + #keep)
+    keep = nil
+    collectgarbage()
+    assert(wv.blob == nil and wv.mat == nil and count(wv) == nv)
+    assert(count(wk) == nk and count(wkv) == nkv)
+
+    -- ephemerons: a value that refers back to its key does not keep it
+    local e = setmetatable({}, {__mode = "k"})
+    local live = {}
+    for i = 1, 10 do
+      if string.blob then
+        local b = string.blob(i)
+        e[b] = {b}
+        if i % 2 == 0 then live[#live + 1] = b end
+      end
+      if vec3 then
+        local m = mat4(i)
+        e[m] = {m, {m}}
+        if i % 2 == 0 then live[#live + 1] = m end
+      end
+    end
+    collectgarbage()
+    assert(count(e) == #live)
+    for _, k in ipairs(live) do assert(rawequal(e[k][1], k)) end
+    live = nil
+    collectgarbage()
+    assert(next(e) == nil)
+
+    -- objects reachable only from a finalized object leave weak values
+    -- before the finalizer runs and weak keys after it
+    local wv = setmetatable({}, {__mode = "v"})
+    local wk = setmetatable({}, {__mode = "k"})
+    local ok
+    do
+      local x = {}
+      if string.blob then x.blob = string.blob("fin") end
+      if vec3 then x.mat = mat4(3) end
+      for k, v in pairs(x) do wv[k] = v; wk[v] = k end
+      setmetatable(x, {__gc = function (o)
+        ok = next(wv) == nil
+        for k, v in pairs(o) do ok = ok and wk[v] == k end
+        if vec3 then ok = ok and o.mat == mat4(3) end
+      end})
+    end
+    collectgarbage()
+    assert(ok == true)
+    collectgarbage()
+    assert(next(wk) == nil and next(wv) == nil)
+
+    collectgarbage(oldm)
+  end
 end
 
 

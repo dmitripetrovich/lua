@@ -54,8 +54,9 @@ static int db_getmetatable (lua_State *L) {
     lua_pushnil(L);
     return 1;  /* no metatable */
   }
-#if defined(LUA_SANDBOX)
-  luaL_getmetafield(L, 1, "__metatable");
+#if defined(GRIT_POWER_SANDBOX)
+  if (lua_getsandbox(L))
+    luaL_getmetafield(L, 1, "__metatable");
 #endif
   return 1;  /* returns either __metatable field (if present) or metatable */
 }
@@ -64,12 +65,14 @@ static int db_getmetatable (lua_State *L) {
 static int db_setmetatable (lua_State *L) {
   int t = lua_rawtype(L, 2);
   luaL_argexpected(L, t == LUA_TNIL || t == LUA_TTABLE, 2, "nil or table");
-#if defined(LUA_SANDBOX)
-  /* block setting the mt of a userdata value, or the global mt for lightuserdata */
-  t = lua_type(L, 1);
-  luaL_argexpected(L, t != LUA_TUSERDATA && t != LUA_TLIGHTUSERDATA, 1, "non-userdata");
-  if (l_unlikely(luaL_getmetafield(L, 1, "__metatable") != LUA_TNIL))
-    return luaL_error(L, "cannot change a protected metatable");
+#if defined(GRIT_POWER_SANDBOX)
+  if (lua_getsandbox(L)) {
+    /* block setting the mt of a userdata value, or the global mt for lightuserdata */
+    t = lua_type(L, 1);
+    luaL_argexpected(L, t != LUA_TUSERDATA && t != LUA_TLIGHTUSERDATA, 1, "non-userdata");
+    if (l_unlikely(luaL_getmetafield(L, 1, "__metatable") != LUA_TNIL))
+      return luaL_error(L, "cannot change a protected metatable");
+  }
 #endif
   lua_settop(L, 2);
   lua_setmetatable(L, 1);
@@ -281,11 +284,12 @@ static int db_setlocal (lua_State *L) {
 static int auxupvalue (lua_State *L, int get) {
   const char *name;
   int n = (int)luaL_checkinteger(L, 2);  /* upvalue index */
-#if defined(LUA_SANDBOX)
-  luaL_argcheck(L, lua_isfunction(L, 1) && !lua_iscfunction(L, 1), 1, "Lua function expected");
-#else
-  luaL_checktype(L, 1, LUA_TFUNCTION);  /* closure */
+#if defined(GRIT_POWER_SANDBOX)
+  if (lua_getsandbox(L))
+    luaL_argcheck(L, lua_isfunction(L, 1) && !lua_iscfunction(L, 1), 1, "Lua function expected");
+  else
 #endif
+  luaL_checktype(L, 1, LUA_TFUNCTION);  /* closure */
   name = get ? lua_getupvalue(L, 1, n) : lua_setupvalue(L, 1, n);
   if (name == NULL) return 0;
   lua_pushstring(L, name);
@@ -476,36 +480,61 @@ static int db_traceback (lua_State *L) {
 
 
 static const luaL_Reg dblib[] = {
-#if !defined(LUA_SANDBOX)
-  {"debug", db_debug},
-  {"getuservalue", db_getuservalue},
-  {"gethook", db_gethook},
-#endif
   {"getinfo", db_getinfo},
-#if !defined(LUA_SANDBOX)
-  {"getlocal", db_getlocal},
-  {"getregistry", db_getregistry},
-#endif
   {"getmetatable", db_getmetatable},
   {"getupvalue", db_getupvalue},
-#if !defined(LUA_SANDBOX)
-  {"upvaluejoin", db_upvaluejoin},
-  {"upvalueid", db_upvalueid},
-  {"setuservalue", db_setuservalue},
-  {"sethook", db_sethook},
-  {"setlocal", db_setlocal},
-#endif
   {"setmetatable", db_setmetatable},
-#if !defined(LUA_SANDBOX)
-  {"setupvalue", db_setupvalue},
-#endif
   {"traceback", db_traceback},
   {NULL, NULL}
 };
 
 
+#if !defined(LUA_SANDBOX)
+/* functions a sandboxed state does not have */
+static const luaL_Reg dbunsafe[] = {
+  {"debug", db_debug},
+  {"getuservalue", db_getuservalue},
+  {"gethook", db_gethook},
+  {"getlocal", db_getlocal},
+  {"getregistry", db_getregistry},
+  {"upvaluejoin", db_upvaluejoin},
+  {"upvalueid", db_upvalueid},
+  {"setuservalue", db_setuservalue},
+  {"sethook", db_sethook},
+  {"setlocal", db_setlocal},
+  {"setupvalue", db_setupvalue},
+  {NULL, NULL}
+};
+
+
+#if defined(GRIT_POWER_SANDBOX)
+/* calls dbunsafe[upvalue] unless the state is now sandboxed */
+static int dbguard (lua_State *L) {
+  const luaL_Reg *f = &dbunsafe[lua_tointeger(L, lua_upvalueindex(1))];
+  if (l_unlikely(lua_getsandbox(L)))
+    return luaL_error(L, "debug.%s is not available in a sandbox", f->name);
+  return f->func(L);
+}
+#endif
+#endif
+
+
 LUAMOD_API int luaopen_debug (lua_State *L) {
   luaL_newlib(L, dblib);
+#if !defined(LUA_SANDBOX)
+#if defined(GRIT_POWER_SANDBOX)
+  if (!lua_getsandbox(L)) {
+    int i;
+    for (i = 0; dbunsafe[i].name != NULL; i++) {
+      lua_pushinteger(L, i);
+      lua_pushcclosure(L, dbguard, 1);
+      lua_setfield(L, -2, dbunsafe[i].name);
+    }
+  }
+#else
+  luaL_setfuncs(L, dbunsafe, 0);
+#endif
+#endif
   return 1;
 }
 

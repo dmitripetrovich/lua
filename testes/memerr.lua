@@ -283,6 +283,194 @@ testamem("growing stack", function ()
 end)
 
 
+-- fails the 1st, 2nd, ... allocation of 'f' until it completes; after
+-- each failure 'check' sees the state the failed call left behind
+local function failsteps (f, check)
+  local M = 0
+  while true do
+    collectgarbage(); collectgarbage()
+    deep(4)
+    T.alloccount(M)
+    local a, b = T.testC("pcall 0 1 0; pushstatus; return 2", f)
+    T.alloccount()
+    assert(b == "OK" or (b == MEMERRMSG and a == MEMERRMSG))
+    collectgarbage()
+    check(b == "OK")
+    if b == "OK" then return M end
+    M = M + 1
+  end
+end
+
+-- failing each allocation of 'f' in turn, 'n' times over, leaves no memory behind
+local function noleak (n, f)
+  local function run ()
+    local M = 0
+    while true do
+      deep(4)
+      T.alloccount(M)
+      local a, b = T.testC("pcall 0 1 0; pushstatus; return 2", f)
+      T.alloccount()
+      if b == "OK" then return M end
+      assert(b == MEMERRMSG and a == MEMERRMSG)
+      M = M + 1
+    end
+  end
+  run()
+  collectgarbage(); collectgarbage()
+  local m = T.totalmem()
+  for i = 1, n do assert(run() > 0) end
+  collectgarbage(); collectgarbage()
+  assert(T.totalmem() <= m + 100)
+end
+
+
+if string.blob then
+  print("testing memory errors with blobs")
+  noleak(20, function () return string.blob(1000) end)
+  local b = testamem("blob creation", function ()
+    local b = string.blob(100)
+    return string.isblob(b) and #b == 100 and b:byte(100) == 0
+  end)
+  assert(b.res and b.aloc == 1)
+  local src = string.rep("x", 100)
+  b = testamem("blob from a string", function ()
+    local b = string.blob(src)
+    return string.isblob(b) and #b == 100 and not string.isblob(src)
+  end)
+  assert(b.res and b.aloc == 1)
+  local small = string.blob("abcd")
+  b = testamem("blob growth", function ()
+    local g = string.blob_pack(small, 3, "<i4", 7)
+    return #g == 6 and string.unpack("<i4", g, 3) == 7
+  end)
+  assert(b.res and #small == 4 and small == string.blob("abcd"))
+  local big = string.rep("y", 500)
+  noleak(20, function () return string.blob_pack(string.blob(1), "c500", big) end)
+  testamem("blob growth through a buffer", function ()
+    local g = string.blob_pack(string.blob(1), "c500", big)
+    return #g == 500 and string.isblob(g)
+  end)
+  -- a failed pack never changes the blob it packs into
+  local wide = string.blob(string.rep("z", 600))
+  local orig = string.rep("z", 600)
+  failsteps(function () return string.blob_pack(wide, 51, "c500", big) end,
+    function (ok)
+      assert(#wide == 600)
+      if ok then
+        assert(wide:sub(1, 50) == orig:sub(1, 50) and wide:sub(51, 550) == big)
+        assert(wide:sub(551) == orig:sub(551))
+      else
+        assert(wide:sub(1) == orig)
+      end
+    end)
+  failsteps(function () return string.blob_pack(small, 3, "c500", big) end,
+    function () assert(small == string.blob("abcd")) end)
+end
+
+
+if vec3 then
+  print("testing memory errors with vectors and matrices")
+  noleak(20, function () return mat4(quat(1, 0, 0, 0)) end)
+  local b = testamem("vector creation", function ()
+    local v = vec3(1, 2, 3) + vec3(4, 5, 6)
+    local q = quat(1, 0, 0, 0) * quat(1, 0, 0, 0)
+    return v == vec3(5, 7, 9) and q == quat(1, 0, 0, 0) and vec4(v, 1).w == 1
+  end)
+  assert(b.res and b.aloc == 0)   -- vectors and quaternions are values
+  b = testamem("matrix creation", function ()
+    return mat4()
+  end)
+  assert(b.res == mat4() and b.aloc == 1)
+  local m = mat4(vec4(1, 2, 3, 4), vec4(5, 6, 7, 8), vec4(9, 10, 11, 12),
+                 vec4(13, 14, 15, 16))
+  local m0 = mat4(m)
+  noleak(20, function () return m * m end)
+  b = testamem("matrix arithmetic", function ()
+    local r = (m * m + m - m) * 2
+    return -r, transpose(r), m * vec4(1, 0, 0, 0)
+  end)
+  assert(b.res == -((m * m) * 2) and m == m0)
+  b = testamem("matrix functions", function ()
+    local t = glm.translate(mat4(), vec3(1, 2, 3))
+    return inverse(t) * t, mat4(quat(1, 0, 0, 0)), mat3(m)
+  end)
+  assert(b.res == mat4())
+  b = testamem("matrix to string", function ()
+    return tostring(mat2(vec2(1, 2), vec2(3, 4)))
+  end)
+  assert(string.find(b.res, "^mat2x2"))
+  failsteps(function () local r = m * m; m[2] = vec4(0); return r end,
+    function (ok)
+      if ok then assert(m[2] == vec4(0)); m[2] = m0[2] end
+      assert(m == m0)
+    end)
+end
+
+
+if table.freeze then
+  print("testing memory errors with read-only tables")
+  local b = testamem("freezing a table", function ()
+    local t = table.freeze({1, 2, x = 3})
+    local ok = pcall(rawset, t, "y", 4)
+    return not ok and table.isfrozen(t) and t.x == 3 and rawget(t, "y") == nil
+  end)
+  assert(b.res)
+  local t = {10, 20}
+  b = testamem("freezing an existing table", function ()
+    return table.freeze(t)
+  end)
+  assert(b.res == t and b.aloc == 0 and table.isfrozen(t))
+  -- a write under memory pressure fails as a read-only write or for memory
+  local rowrite = false
+  local function write () t[3] = 30; t.x = 1 end
+  for M = 0, 10 do
+    collectgarbage(); collectgarbage()
+    deep(4)
+    T.alloccount(M)
+    local a, b = T.testC("pcall 0 1 0; pushstatus; return 2", write)
+    T.alloccount()
+    assert(b == MEMERRMSG or (b == "ERRRUN" and string.find(a, "readonly")))
+    rowrite = rowrite or b == "ERRRUN"
+    assert(t[3] == nil and t.x == nil and #t == 2 and table.isfrozen(t))
+  end
+  assert(rowrite)
+end
+
+
+if string.buffer then
+  print("testing memory errors with string buffers")
+  noleak(20, function () return string.buffer(1000) end)
+  testamem("buffer creation", function ()
+    return string.buffer(100)
+  end)
+  local b = testamem("buffer growth", function ()
+    local b = string.buffer()
+    for i = 1, 50 do b:put(i, ",") end
+    b:putf("%d", 51)
+    return b:tostring()
+  end)
+  local parts = {}
+  for i = 1, 50 do parts[i] = i .. "," end
+  assert(b.res == table.concat(parts) .. "51")
+  -- a failed put keeps the buffer as it was
+  local buf = string.buffer():put("abc")
+  local big = string.rep("q", 1000)
+  failsteps(function () return buf:put(big, buf, "!") end,
+    function (ok)
+      if ok then
+        assert(#buf == 2007 and buf:tostring() == "abc" .. big .. "abc" .. big .. "!")
+      else
+        local s = buf:tostring()
+        assert(#buf == #s and string.sub(s, 1, 3) == "abc")
+        assert(s == "abc" or s == "abc" .. big or s == "abc" .. big .. "abc" .. big)
+        buf:reset():put("abc")
+      end
+    end)
+  assert(buf:reset():put("x"):tostring() == "x")
+  noleak(20, function () return string.buffer():put(big, 1, big) end)
+end
+
+
 collectgarbage()
 collectgarbage()
 global io, T, setmetatable, collectgarbage, print

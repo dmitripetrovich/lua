@@ -190,10 +190,7 @@ do
   assert(eq((-3)^-3, 1 / (-3)^3))
   for i = -3, 3 do    -- variables avoid constant folding
       for j = -3, 3 do
-        -- domain errors (0^(-n)) are not portable
-        if not _ENV._port or i ~= 0 or j > 0 then
-          assert(eq(i^j, 1 / i^(-j)))
-       end
+        assert(eq(i^j, 1 / i^(-j)))
     end
   end
 end
@@ -645,7 +642,7 @@ assert(maxint % -2 == -1)
 
 -- non-portable tests because Windows C library cannot compute 
 -- fmod(1, huge) correctly
-if not _ENV._port then
+do
   local function anan (x) assert(isNaN(x)) end   -- assert Not a Number
   anan(0.0 % 0)
   anan(1.3 % 0)
@@ -1088,21 +1085,33 @@ do
   -- Any number should print so that reading it back gives itself:
   -- tonumber(tostring(x)) == x
   -- (except with GRIT_COMPAT_NUMFMT, which prints floats with Lua 5.4's
-  -- "%.14g"; that format does not always read back exactly)
+  -- "%.14g" and no retry; that does not always read back exactly, so
+  -- there a float must print just as "%.14g" does)
   local roundtrip = (tonumber(tostring(0.1 + 0.2)) == 0.1 + 0.2)
+  local function checkprint (x)
+    local s = tostring(x)
+    if roundtrip then
+      assert(tonumber(s) == x)
+    else
+      local g = string.format("%.14g", x)
+      if not string.find(g, "[^-%d]") then g = g .. ".0" end
+      assert(s == g)
+    end
+    return s
+  end
 
   -- Mersenne fractions
   local p = 1.0
   for i = 1, maxexp do
     p = p + p
     local x = 1 / (p - 1)
-    assert(not roundtrip or x == tonumber(tostring(x)))
+    checkprint(x)
   end
 
   -- some random numbers in [0,1)
   for i = 1, 100 do
     local x = math.random()
-    assert(not roundtrip or x == tonumber(tostring(x)))
+    checkprint(x)
   end
 
   -- different numbers should print differently.
@@ -1114,9 +1123,8 @@ do
       local x = 2^i
       local diff = 2^(i - p)   -- least significant bit for 'x'
       local y = x + diff
-      local fy = tostring(y)
+      local fy = checkprint(y)
       assert(x ~= y and (not roundtrip or tostring(x) ~= fy))
-      assert(not roundtrip or tonumber(fy) == y)
     end
   end
 
@@ -1148,7 +1156,7 @@ do
     local n = string.unpack("n", s)   -- read 's' as a float
     s = tostring(n)
     if string.find(s, "^%-?%d") then   -- avoid NaN, inf, -inf
-      assert(not roundtrip or tonumber(s) == n)
+      checkprint(n)
     end
   end
 

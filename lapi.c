@@ -937,6 +937,10 @@ LUA_API void lua_createtable (lua_State *L, int narray, int nrec) {
   if (l_unlikely(isreadonly(t))) luaG_readonlyerror(L)
 #define api_checkwritablekey(L,t,k)	api_checkwritable(L,t)
 #define api_checkwritableint(L,t)	api_checkwritable(L,t)
+#else
+#define api_checkwritable(L,t)	((void)0)
+#define api_checkwritablekey(L,t,k)	((void)0)
+#define api_checkwritableint(L,t)	((void)0)
 #endif
 #if defined(GRIT_POWER_READONLY)
 
@@ -958,10 +962,6 @@ LUA_API void lua_setreadonly (lua_State *L, int idx, int value) {
   luaH_setreadonly(t, value);
   lua_unlock(L);
 }
-#else
-#define api_checkwritable(L,t)	((void)0)
-#define api_checkwritablekey(L,t,k)	((void)0)
-#define api_checkwritableint(L,t)	((void)0)
 #endif
 
 
@@ -1821,13 +1821,14 @@ static int lua_toprotos_recursive (lua_State* L, Proto* p) {
   LClosure* ncl = NULL;
 
   luaL_checkstack(L, 1 + p->sizep, "toprotos_recursive");
-  ncl = luaF_newLclosure(L, 0);
   lua_lock(L);
+  ncl = luaF_newLclosure(L, p->sizeupvalues);
+  ncl->p = p;
   setclLvalue2s(L, L->top.p, ncl);  /* anchor it */
   api_incr_top(L);
+  luaF_initupvals(L, ncl);  /* fresh closed upvalues, all nil */
   lua_unlock(L);
 
-  ncl->p = p;
   for (i = 0; i < p->sizep; i++)
     np += lua_toprotos_recursive(L, p->p[i]);
 
@@ -1849,7 +1850,23 @@ LUA_API const TValue *lua_getvalue (lua_State* L, int idx) {
 #endif
 
 
+#if defined(GRIT_POWER_SANDBOX)
+LUA_API void lua_setsandbox (lua_State *L, int on) {
 #if defined(LUA_SANDBOX)
+  UNUSED(L); UNUSED(on);  /* always on */
+#else
+  lua_lock(L);
+  G(L)->sandbox = cast_byte(on != 0);
+  lua_unlock(L);
+#endif
+}
+
+
+LUA_API int lua_getsandbox (lua_State *L) {
+  return G(L)->sandbox;
+}
+
+
 static lua_Integer g_opaqueIdCounter = 0;
 
 /* get or create a unique identifier for the value at the given index */

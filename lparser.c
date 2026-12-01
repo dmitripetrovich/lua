@@ -2101,8 +2101,8 @@ static void breakstat (LexState *ls, int line) {
 }
 
 
-#if defined(GRIT_POWER_CONTINUE)
-static int continuefollows (int t) {
+#if defined(GRIT_POWER_CONTINUE) || defined(GRIT_POWER_DEFER)
+static int keywordfollows (int t) {
   switch (t) {
     case '=': case ',': case '.': case '[': case ':':
     case '(': case '{': case TK_STRING: case TK_IN:
@@ -2124,8 +2124,10 @@ static int continuefollows (int t) {
       return 1;
   }
 }
+#endif
 
 
+#if defined(GRIT_POWER_CONTINUE)
 static void continuestat (LexState *ls, int line) {
   BlockCnt *bl;
   for (bl = ls->fs->bl; bl != NULL; bl = bl->previous) {
@@ -2892,13 +2894,6 @@ static void statement (LexState *ls) {
         localstat(ls);
       break;
     }
-#if defined(GRIT_POWER_DEFER)
-    case TK_DEFER: {  /* stat -> deferstat */
-      luaX_next(ls);  /* skip DEFER */
-      localfunc(ls, 1);
-      break;
-    }
-#endif
     case TK_GLOBAL: {  /* stat -> globalstatfunc */
       globalstatfunc(ls, line);
       break;
@@ -2922,7 +2917,7 @@ static void statement (LexState *ls) {
       gotostat(ls, line);
       break;
     }
-#if LUA_COMPAT_GLOBAL || defined(GRIT_POWER_CONTINUE)
+#if LUA_COMPAT_GLOBAL || defined(GRIT_POWER_CONTINUE) || defined(GRIT_POWER_DEFER)
     case TK_NAME: {
 #if LUA_COMPAT_GLOBAL
       /* compatibility code to parse global keyword when "global"
@@ -2938,8 +2933,15 @@ static void statement (LexState *ls) {
       }  /* else... */
 #endif
 #if defined(GRIT_POWER_CONTINUE)
-      if (ls->t.seminfo.ts == ls->ctnn && continuefollows(luaX_lookahead(ls))) {
+      if (ls->t.seminfo.ts == ls->ctnn && keywordfollows(luaX_lookahead(ls))) {
         continuestat(ls, line);
+        break;
+      }
+#endif
+#if defined(GRIT_POWER_DEFER)
+      if (ls->t.seminfo.ts == ls->dfrn && keywordfollows(luaX_lookahead(ls))) {
+        luaX_next(ls);  /* skip 'defer' */
+        localfunc(ls, 1);
         break;
       }
 #endif

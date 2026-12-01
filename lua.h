@@ -608,11 +608,15 @@ struct lua_Debug {
 LUA_API int lua_toprotos (lua_State* L, int idx);
 #endif
 
-#if defined(LUA_SANDBOX)
+#if defined(GRIT_POWER_SANDBOX)
 #define LUA_OPAQUEID_FMT "%016" LUA_INTEGER_FRMLEN "x"
 
 /* get or create a unique identifier for the value at the given index */
 LUA_API lua_Integer lua_opaqueid(lua_State *L, int idx);
+
+/* sandbox the state (with LUA_SANDBOX it always is) */
+LUA_API void (lua_setsandbox) (lua_State *L, int on);
+LUA_API int (lua_getsandbox) (lua_State *L);
 #endif
 
 /* }====================================================================== */

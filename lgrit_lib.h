@@ -78,10 +78,10 @@ LUA_API int glm_unpack_matrix (lua_State *L, int idx);
 ** boolean and numeric values are casted to lua_Integer; otherwise, zero is
 ** returned.
 **
-** @PARAM ignore_case: A string value is hashed as-is. Otherwise, the lowercase
-**  of each string character is computed then hashed.
+** @PARAM case_sensitive: true hashes a string as-is; false (the usual) hashes
+**  it with ASCII letters lowercased.
 */
-LUA_API lua_Integer glm_tohash (lua_State *L, int idx, int ignore_case);
+LUA_API lua_Integer glm_tohash (lua_State *L, int idx, int case_sensitive);
 
 /* }================================================================== */
 
@@ -110,7 +110,7 @@ LUA_API void lua_pushfloat4 (lua_State *L, lua_Float4 f4, int variant);
 ** boolean and numeric values are casted to lua_Integer; otherwise, zero is
 ** returned.
 */
-LUA_API lua_Integer lua_ToHash (lua_State *L, int idx, int ignore_case);
+LUA_API lua_Integer lua_ToHash (lua_State *L, int idx, int case_sensitive);
 
 /*
 ** Compatibility API: check if the object at the given index is a vector of a

@@ -146,9 +146,9 @@
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
   #define LUA_CLOCK_QPC
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !defined(LUA_USE_C89)
   #define LUA_CLOCK_MONOTONIC  /* clock_gettime: macOS 10.12 and later */
-#elif defined(__unix__)
+#elif defined(__unix__) && !defined(LUA_USE_C89)
   #include <unistd.h>
   #if defined(_POSIX_TIMERS) && _POSIX_TIMERS > 0 && defined(_POSIX_MONOTONIC_CLOCK) && _POSIX_MONOTONIC_CLOCK >= 0
     #define LUA_CLOCK_MONOTONIC

@@ -626,13 +626,13 @@ int lglm_tostr(const TValue *obj, char *buff, size_t len) {
 ** ===================================================================
 */
 
-lua_Integer luaO_HashString(const char *string, size_t length, int ignore_case) {
+lua_Integer luaO_HashString(const char *string, size_t length, int case_sensitive) {
   size_t i;
   unsigned int hash = 0;
   for (i = 0; i < length; ++i) {
     /* fold ASCII only: 'tolower' depends on the locale and is undefined for negative chars */
     int c = (signed char)string[i];  /* bytes add as signed chars on every platform, as on x86 */
-    if (!ignore_case && c >= 'A' && c <= 'Z')
+    if (!case_sensitive && c >= 'A' && c <= 'Z')
       c += 'a' - 'A';
     hash += cast_uint(c);
     hash += (hash << 10);
@@ -642,19 +642,15 @@ lua_Integer luaO_HashString(const char *string, size_t length, int ignore_case) 
   hash += (hash << 3);
   hash ^= (hash >> 11);
   hash += (hash << 15);
-#if defined(GRIT_POWER_UHASH)
-  return l_castU2S(hash);
-#else
   return cast(lua_Integer, cast_int(hash));
-#endif
 }
 
-lua_Integer luaglm_tohash(lua_State *L, int idx, int ignore_case) {
+lua_Integer luaglm_tohash(lua_State *L, int idx, int case_sensitive) {
   lua_Integer hash = 0;
   const TValue *o = glm_index2value(L, idx);
   lua_lock(L);
   if (ttisstring(o))
-    hash = luaO_HashString(getstr(tsvalue(o)), tsslen(tsvalue(o)), ignore_case);
+    hash = luaO_HashString(getstr(tsvalue(o)), tsslen(tsvalue(o)), case_sensitive);
   else if (ttisboolean(o))
     hash = ttistrue(o) ? 1 : 0;
   else if (ttisnumber(o)) {
@@ -981,12 +977,12 @@ LUA_API void lua_pushfloat4(lua_State *L, lua_Float4 f4, int variant) {
   }
 }
 
-LUA_API lua_Integer lua_ToHash(lua_State *L, int idx, int ignore_case) {
-  return luaglm_tohash(L, idx, ignore_case);
+LUA_API lua_Integer lua_ToHash(lua_State *L, int idx, int case_sensitive) {
+  return luaglm_tohash(L, idx, case_sensitive);
 }
 
-LUA_API lua_Integer glm_tohash(lua_State *L, int idx, int ignore_case) {
-  return luaglm_tohash(L, idx, ignore_case);
+LUA_API lua_Integer glm_tohash(lua_State *L, int idx, int case_sensitive) {
+  return luaglm_tohash(L, idx, case_sensitive);
 }
 
 LUA_API const char *glm_typename(lua_State *L, int idx) {
@@ -1106,8 +1102,8 @@ static int glm_populateMatrix(lua_State *L, int idx, int desired, mat4 m) {
         break;
       }
       /* matrix: down/up-cast */
-      case LUA_VMATRIX2: glm_mat4_ins2(glm_m2(o), m); break;
-      case LUA_VMATRIX3: glm_mat4_ins3(glm_m3(o), m); break;
+      case LUA_VMATRIX2: glm_mat4_identity(m); glm_mat4_ins2(glm_m2(o), m); break;
+      case LUA_VMATRIX3: glm_mat4_identity(m); glm_mat4_ins3(glm_m3(o), m); break;
       case LUA_VMATRIX4: glm_mat4_copy(glm_m4(o), m); break;
       default: {
         columns = -idx;
@@ -1382,6 +1378,7 @@ int luaglm_quat(lua_State *L) {
 /* GLSL implementations for lua_Number and lua_Interger */
 #define l_nopI(I) I
 #define l_falseI(I) 0
+#define l_zeroI(I) 0
 #define l_absI(I) (((I) < 0) ? l_castU2S(0u - l_castS2U((I))) : (I))
 #define l_signI(I) (((I) > 0) - ((I) < 0))
 #define l_clampN(N, L, H) ((N) <= (L) ? (L) : ((N) >= (H) ? (H) : (N)))
@@ -1393,7 +1390,8 @@ int luaglm_quat(lua_State *L) {
 #define l_atanhN(N) l_mathop(atanh)(l_clampN((N), l_mathop(-1.0), l_mathop(1.0)))
 #define l_rsqrtN(N) (l_mathop(1.0) / l_mathop(sqrt)(N))
 #define l_signN(N) (cast_num(((N) > l_mathop(0.0)) - ((N) < l_mathop(0.0))))
-#define l_roundN(N) ((N) - l_mathop(remainder)((N), l_mathop(1.0))) /* round towards even */
+#define l_roundN(N) l_mathop(round)(N) /* halves away from zero, as math.round */
+#define l_roundEvenN(N) ((N) - l_mathop(remainder)((N), l_mathop(1.0))) /* halves to even */
 #define l_fractN(N) ((N) - l_mathop(floor)(N))
 static LUA_INLINE lua_Number l_logN(lua_Number x, lua_Number base) {
   if (base == l_mathop(2.0)) return l_mathop(log2)(x);
@@ -1449,8 +1447,9 @@ int luaglm_sign(lua_State *L) { COMPONENT_FUNC5(glm_vec4_sign, l_signN, glm_push
 int luaglm_floor(lua_State *L) { COMPONENT_FUNC5(glm_vec4_floor_simd, l_mathop(floor), glm_pushnumint, l_nopI, glm_pushinteger); }
 int luaglm_ceil(lua_State *L) { COMPONENT_FUNC5(glm_vec4_ceil, l_mathop(ceil), glm_pushnumint, l_nopI, glm_pushinteger); }
 int luaglm_trunc(lua_State *L) { COMPONENT_FUNC5(glm_vec4_trunc, l_mathop(trunc), glm_pushnumint, l_nopI, glm_pushinteger); }
-int luaglm_round(lua_State *L) { COMPONENT_FUNC5(glm_vec4_round, l_roundN, glm_pushnumint, l_nopI, glm_pushinteger); }
-int luaglm_fract(lua_State *L) { COMPONENT_FUNC5(glm_vec4_fract_simd, l_fractN, glm_pushnumber, l_nopI, glm_pushinteger); }
+int luaglm_round(lua_State *L) { COMPONENT_FUNC5(glm_vec4_roundaway, l_roundN, glm_pushnumint, l_nopI, glm_pushinteger); }
+int luaglm_roundEven(lua_State *L) { COMPONENT_FUNC5(glm_vec4_round, l_roundEvenN, glm_pushnumint, l_nopI, glm_pushinteger); }
+int luaglm_fract(lua_State *L) { COMPONENT_FUNC5(glm_vec4_fract_simd, l_fractN, glm_pushnumber, l_zeroI, glm_pushinteger); }
 int luaglm_isnan(lua_State *L) { COMPONENT_FUNC5(glm_vec4_isnanv, isnan, glm_pushboolean, l_falseI, glm_pushboolean); }
 int luaglm_isinf(lua_State *L) { COMPONENT_FUNC5(glm_vec4_isinfv, isinf, glm_pushboolean, l_falseI, glm_pushboolean); }
 int luaglm_min(lua_State *L) { COMPONENT_BFUNC5(glm_vec4_minv, l_mathop(fmin), glm_pushnumber, GLM_MIN, glm_pushinteger); }
@@ -1810,8 +1809,8 @@ int luaglm_cross(lua_State *L) {
 int luaglm_normalize(lua_State *L) {
   TValue *o1 = (TValue *)glm_fasti2v(L, 1);
   switch (vvaltt(o1)) {
-    case LUA_VNUMINT: glm_pushinteger(L, 1); break;
-    case LUA_VNUMFLT: glm_pushnumber(L, l_mathop(1.0)); break;
+    case LUA_VNUMINT: glm_pushinteger(L, l_signI(ivalue(o1))); break;
+    case LUA_VNUMFLT: glm_pushnumber(L, l_signN(fltvalue(o1))); break;
     case LUA_VVECTOR2: glm_pushvec2(glm_vec2_normalize_to, glm_v2(o1)); break;
     case LUA_VVECTOR3: glm_pushvec3(glm_vec3_normalize_to, glm_v3(o1)); break;
     case LUA_VVECTOR4: glm_pushvec4(glm_vec4_normalize_to, glm_v4(o1)); break;
@@ -2002,7 +2001,7 @@ int luaglm_inverse(lua_State *L) {
 }
 
 /* 8.7. Vector Relational Functions */
-int luaglm_lessThan(lua_State *L) { COMPONENT_BFUNC5(glm_vec4_lessthan, luai_numle, glm_pushboolean, luai_numle, glm_pushboolean); }
+int luaglm_lessThan(lua_State *L) { COMPONENT_BFUNC5(glm_vec4_lessthan, luai_numlt, glm_pushboolean, luai_numlt, glm_pushboolean); }
 int luaglm_lessThanEqual(lua_State *L) { COMPONENT_BFUNC5(glm_vec4_lessthaneq, luai_numle, glm_pushboolean, luai_numle, glm_pushboolean); }
 int luaglm_greaterThan(lua_State *L) { COMPONENT_BFUNC5(glm_vec4_greaterthan, luai_numgt, glm_pushboolean, luai_numgt, glm_pushboolean); }
 int luaglm_greaterThanEqual(lua_State *L) { COMPONENT_BFUNC5(glm_vec4_greaterthaneq, luai_numge, glm_pushboolean, luai_numge, glm_pushboolean); }
@@ -2076,7 +2075,7 @@ int luaglm_any(lua_State *L) {
     case LUA_VVECTOR4: any = glm_vec4_any(glm_v4(o1)); break;
     case LUA_VQUAT: any = glm_vec4_any(glm_q(o1)); break;
     default: {
-      any = glm_isvalid(L, o1);
+      any = !l_isfalse(o1);
       break;
     }
   }
@@ -2097,7 +2096,7 @@ int luaglm_all(lua_State *L) {
     case LUA_VVECTOR4: all = glm_vec4_all(glm_v4(o1)); break;
     case LUA_VQUAT: all = glm_vec4_all(glm_q(o1)); break;
     default: {
-      all = glm_isvalid(L, o1);
+      all = !l_isfalse(o1);
       break;
     }
   }
@@ -2349,8 +2348,11 @@ int luaglm_rotate(lua_State *L) {
     glm_quatv(q2, glm_fv(o2), glm_v3(o3));
     glm_pushquat(glm_quat_mul, glm_q(o1), q2);
   }
-  else if (ttismatrix3(o1) && ttisnumber(o2))
-    glm_mat3_recycle(3, glm_rotate2d_to, glm_m3(o1), glm_fv(o2));
+  else if (ttismatrix3(o1) && ttisnumber(o2)) {
+    mat3 src;  /* the output may be the input, which recycling clears */
+    glm_mat3_copy(glm_m3(o1), src);
+    glm_mat3_recycle(3, glm_rotate2d_to, src, glm_fv(o2));
+  }
   else if (ttisvector2(o1) && ttisnumber(o2))
     glm_pushvec2(glm_vec2_rotate, glm_v2(o1), glm_fv(o2));
   else
@@ -2988,19 +2990,22 @@ int lglm_POW(lua_State *L, StkId ra, TValue *rb, TValue *rc) {
 ** Bit operations. As bitwise operators only apply to int vectors this
 ** implementation will int-cast.
 */
+/* bitwise operators take vectors, but not quaternions */
+#define glm_isbitvec(O) (ttisvector(O) && !ttisquat(O))
+
 #define lglm_BitOp(L, A, B, C, F)                                         \
   LUA_MLM_BEGIN                                                           \
   lua_Integer i;                                                          \
   CGLM_ALIGN(16) ivec4 LHS, RHS, DEST;                                    \
-  if (ttisvector(B) && tteq(B, C)) {                                      \
+  if (glm_isbitvec(B) && tteq(B, C)) {                                    \
     glm_ivec4f(glm_vid(B), LHS);                                          \
     glm_ivec4f(glm_vid(C), RHS);                                          \
   }                                                                       \
-  else if (ttisvector(B) && tointegerns(C, &i) && glm_bitop_inrange(i)) { \
+  else if (glm_isbitvec(B) && tointegerns(C, &i) && glm_bitop_inrange(i)) { \
     glm_ivec4f(glm_vid(B), LHS);                                          \
     glm_ivec4_broadcast(cast_int(i), RHS);                                \
   }                                                                       \
-  else if (ttisvector(C) && tointegerns(B, &i) && glm_bitop_inrange(i)) { \
+  else if (glm_isbitvec(C) && tointegerns(B, &i) && glm_bitop_inrange(i)) { \
     glm_ivec4_broadcast(cast_int(i), LHS);                                \
     glm_ivec4f(glm_vid(C), RHS);                                          \
   }                                                                       \

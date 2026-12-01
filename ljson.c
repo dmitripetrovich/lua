@@ -1376,6 +1376,8 @@ static int parsenumber (Parser *P) {
   }
   else if (usenaninf)
     ok = P->h->number(P->ud, d);
+  else if (minus && (use64 ? i64 == 0 : i == 0))
+    ok = P->h->number(P->ud, -0.0);
   else if (use64)
     ok = minus ? P->h->integer(P->ud, (int64_t)(~i64 + 1)) : P->h->uinteger(P->ud, i64);
   else

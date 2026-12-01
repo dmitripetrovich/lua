@@ -30,12 +30,6 @@
 #define LUA_INIT_VAR		"LUA_INIT"
 #endif
 
-/* Name of the environment variable with the name of the readline library */
-#if !defined(LUA_RLLIB_VAR)
-#define LUA_RLLIB_VAR		"LUA_READLINELIB"
-#endif
-
-
 #define LUA_INITVARVERSION	LUA_INIT_VAR LUA_VERSUFFIX
 
 
@@ -448,147 +442,25 @@ static int handle_luainit (lua_State *L) {
 #endif				/* } */
 
 
-#if defined(GRIT_POWER_READLINE_HISTORY)
-  /*
-  ** LUA_HISTORY is the name of the environment variable that Lua checks
-  ** to load its command-line history.
-  ** CHANGE it if you want a different name.
-  */
-  #if !defined(LUA_HISTORY)
-    #define LUA_HISTORY     "LUA_HISTORY"
-  #endif
-
-  /* LUA_HISTORY_MAX is how many lines the history file keeps */
-  #if !defined(LUA_HISTORY_MAX)
-    #define LUA_HISTORY_MAX 1000
-  #endif
-
-  /*
-  ** LUA_HISTORY_DEFAULT is the file, in the home directory (or else the
-  ** current one), that Lua uses for the command-line history.
-  */
-  #if defined(_WIN32)
-    #define LUA_HISTORY_DEFAULT "lua_history.txt"
-  #else
-    #define LUA_HISTORY_DEFAULT ".lua_history"
-  #endif
-#endif
-
 /*
-** * lua_initreadline initializes the readline system.
-** * lua_readline defines how to show a prompt and then read a line from
-**   the standard input.
-** * lua_saveline defines how to "save" a read line in a "history".
-** * lua_freeline defines how to free a line read by lua_readline.
+** * lua_initreadline initializes the line reader.
+** * lua_readline shows a prompt and reads a line from the standard input.
+** * lua_saveline "saves" a read line (nothing to do here).
+** * lua_freeline frees a line read by lua_readline.
 */
 
 #if !defined(lua_readline)	/* { */
 /* Otherwise, all previously listed functions should be defined. */
 
-#if defined(LUA_USE_READLINE)	/* { */
-/* Lua will be linked with '-lreadline' */
-
-#include <readline/readline.h>
-#include <readline/history.h>
-
-#define lua_initreadline(L)  \
-	((void)L, *cast(const char **, &rl_readline_name)="lua")
-#define lua_readline(buff,prompt)	((void)buff, readline(prompt))
-#define lua_saveline(line)	add_history(line)
-#define lua_freeline(line)	free(line)
-#if defined(GRIT_POWER_READLINE_HISTORY)
-  #define lua_readlinehistory(L,f) ((void)L, (void)read_history(f))
-  #define lua_writelinehistory(L,f) ((void)L, (void)write_history(f), (void)history_truncate_file(f, LUA_HISTORY_MAX))
-#endif
-
-#else		/* }{ */
-/* use dynamically loaded readline (or nothing) */
-
-/* pointer to 'readline' function (if any) */
-typedef char *(*l_readlineT) (const char *prompt);
-static l_readlineT l_readline = NULL;
-
-/* pointer to 'add_history' function (if any) */
-typedef void (*l_addhistT) (const char *string);
-static l_addhistT l_addhist = NULL;
-
-#if defined(GRIT_POWER_READLINE_HISTORY)
-/* pointers to 'read_history' and 'write_history' (if any) */
-typedef int (*l_histfileT) (const char *filename);
-typedef int (*l_histtruncT) (const char *filename, int lines);
-static l_histfileT l_readhist = NULL;
-static l_histfileT l_writehist = NULL;
-static l_histtruncT l_trunchist = NULL;
-#define lua_readlinehistory(L,f) ((void)L, (l_readhist != NULL) ? (void)(*l_readhist)(f) : (void)0)
-#define lua_writelinehistory(L,f) ((void)L, (l_writehist != NULL) ? (void)(*l_writehist)(f) : (void)0, (l_trunchist != NULL) ? (void)(*l_trunchist)(f, LUA_HISTORY_MAX) : (void)0)
-#endif
-
+#define lua_initreadline(L)	((void)L)
+#define lua_saveline(line)	((void)line)
+#define lua_freeline(line)	((void)line)
 
 static char *lua_readline (char *buff, const char *prompt) {
-  if (l_readline != NULL)  /* is there a 'readline'? */
-    return (*l_readline)(prompt);  /* use it */
-  else {  /* emulate 'readline' over 'buff' */
-    fputs(prompt, stdout);
-    fflush(stdout);  /* show prompt */
-    return fgets(buff, LUA_MAXINPUT, stdin);  /* read line */
-  }
+  fputs(prompt, stdout);
+  fflush(stdout);  /* show prompt */
+  return fgets(buff, LUA_MAXINPUT, stdin);  /* read line */
 }
-
-
-static void lua_saveline (const char *line) {
-  if (l_addhist != NULL)  /* is there an 'add_history'? */
-    (*l_addhist)(line);  /* use it */
-  /* else nothing to be done */
-}
-
-
-static void lua_freeline (char *line) {
-  if (l_readline != NULL)  /* is there a 'readline'? */
-    free(line);  /* free line created by it */
-  /* else 'lua_readline' used an automatic buffer; nothing to free */
-}
-
-
-#if defined(LUA_USE_DLOPEN) && defined(LUA_READLINELIB)		/* { */
-/* try to load 'readline' dynamically */
-
-#include <dlfcn.h>
-
-static void lua_initreadline (lua_State *L) {
-  const char *rllib = l_getenv(LUA_RLLIB_VAR);  /* name of readline library */
-  void *lib;  /* library handle */
-  if (rllib == NULL)  /* no environment variable? */
-    rllib = LUA_READLINELIB;  /* use default name */
-  lib = dlopen(rllib, RTLD_NOW | RTLD_LOCAL);
-  if (lib != NULL) {
-    const char **name = cast(const char**, dlsym(lib, "rl_readline_name"));
-    if (name != NULL)
-      *name = "lua";
-    l_readline = cast(l_readlineT, cast_func(dlsym(lib, "readline")));
-    l_addhist = cast(l_addhistT, cast_func(dlsym(lib, "add_history")));
-#if defined(GRIT_POWER_READLINE_HISTORY)
-    l_readhist = cast(l_histfileT, cast_func(dlsym(lib, "read_history")));
-    l_writehist = cast(l_histfileT, cast_func(dlsym(lib, "write_history")));
-    l_trunchist = cast(l_histtruncT, cast_func(dlsym(lib, "history_truncate_file")));
-#endif
-    if (l_readline != NULL)  /* could load readline function? */
-      return;  /* everything ok */
-    /* else emit a warning */
-  }
-  lua_warning(L, "unable to load readline library '", 1);
-  lua_warning(L, rllib, 1);
-  lua_warning(L, "'", 0);
-}
-
-#else		/* }{ */
-/* no dlopen or LUA_READLINELIB undefined */
-
-/* Leave pointers with NULL */
-#define lua_initreadline(L)	((void)L)
-
-#endif		/* } */
-
-#endif				/* } */
 
 #endif				/* } */
 
@@ -738,12 +610,6 @@ static void l_print (lua_State *L) {
 }
 
 
-#if defined(GRIT_POWER_READLINE_HISTORY) && !defined(lua_readlinehistory)
-#define lua_readlinehistory(L,f) { (void)L; (void)f; }
-#define lua_writelinehistory(L,f) { (void)L; (void)f; }
-#endif
-
-
 /*
 ** Do the REPL: repeatedly read (load) a line, evaluate (call) it, and
 ** print any results.
@@ -751,25 +617,8 @@ static void l_print (lua_State *L) {
 static void doREPL (lua_State *L) {
   int status;
   const char *oldprogname = progname;
-#if defined(GRIT_POWER_READLINE_HISTORY)
-  char history_buff[1024];
-  const char *history_path = getenv(LUA_HISTORY);
-  if (history_path == NULL) {  /* no environment variable? */
-#if defined(_WIN32)
-    const char *home = getenv("USERPROFILE");
-#else
-    const char *home = getenv("HOME");
-#endif
-    history_path = LUA_HISTORY_DEFAULT;  /* in the current directory */
-    if (home != NULL && snprintf(history_buff, sizeof(history_buff), "%s/%s", home, LUA_HISTORY_DEFAULT) < (int)sizeof(history_buff))
-      history_path = history_buff;  /* in the home directory */
-  }
-#endif
   progname = NULL;  /* no 'progname' on errors in interactive mode */
   lua_initreadline(L);
-#if defined(GRIT_POWER_READLINE_HISTORY)
-  lua_readlinehistory(L, history_path);  /* (readline may load just above) */
-#endif
   while ((status = loadline(L)) != -1) {
     if (status == LUA_OK)
       status = docall(L, 0, LUA_MULTRET);
@@ -778,9 +627,6 @@ static void doREPL (lua_State *L) {
   }
   lua_settop(L, 0);  /* clear stack */
   lua_writeline();
-#if defined(GRIT_POWER_READLINE_HISTORY)
-  lua_writelinehistory(L, history_path);
-#endif
   progname = oldprogname;
 }
 

@@ -83,9 +83,12 @@ assert(not io.open(file))
 io.output(file)
 assert(io.output() ~= io.stdout)
 
-if not _port then   -- invalid seek
-  local status, msg, code = io.stdin:seek("set", 1000)
+do   -- invalid seek
+  -- (on a pipe: 'io.stdin' may be a seekable file, such as /dev/null)
+  local p = assert(io.popen("true"))
+  local status, msg, code = p:seek("set", 1000)
   assert(not status and type(msg) == "string" and type(code) == "number")
+  assert(p:close())
 end
 
 assert(io.output():seek() == 0)
@@ -715,7 +718,7 @@ do
 end
 
 
-if T and T.nonblock and not _port then
+if T and T.nonblock then
   print("testing failed write")
 
   -- unable to write anything to /dev/full
@@ -766,7 +769,7 @@ if not _soft then
   x = nil; y = nil
 end
 
-if not _port then
+do
   local progname
   do  -- get name of running executable
     local arg = arg or ARG
@@ -798,7 +801,8 @@ if not _port then
     {"exit 129", "exit", 129},
     {"kill -s HUP $$", "signal", 1},
     {"kill -s KILL $$", "signal", 9},
-    {"sh -c 'kill -s HUP $$'", "exit"},
+    -- (a second command keeps a shell such as bash from exec'ing 'sh')
+    {"sh -c 'kill -s HUP $$'; exit $?", "exit", 129},
     {progname .. ' -e " "', "ok"},
     {progname .. ' -e "os.exit(0, true)"', "ok"},
     {progname .. ' -e "os.exit(20, true)"', "exit", 20},
@@ -862,7 +866,7 @@ end
 
 
 checkDateTable(os.time())
-if not _port then
+do
   -- assume that time_t can represent these values
   checkDateTable(0)
   checkDateTable(1)
@@ -898,7 +902,7 @@ if string.packsize("i") == 4 then   -- 4-byte ints
 end
 
 
-if not _port then
+do
   -- test Posix-specific modifiers
   assert(type(os.date("%Ex")) == 'string')
   assert(type(os.date("%Oy")) == 'string')

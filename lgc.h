@@ -84,16 +84,14 @@
 #define TESTBIT		7
 
 #if defined(GRIT_POWER_IMPORT)
-#if !defined(GRIT_POWER_READONLY)
-#error "GRIT_POWER_IMPORT needs the write guards of GRIT_POWER_READONLY"
-#endif
+#define mayequalshort(k)	(ttislngstring(k) && tsvalue(k)->u.lnglen <= LUAI_MAXSHORTLEN)
 #if defined(LUA_DEBUG)
 /* the internal tests use TESTBIT, so their builds keep the mark in the table
    and, with no room for it in strings, take any short string as a key */
 #define isimported(t)	((t)->imported)
 #define luaC_setimport(t)	((t)->imported = 1)
 #define luaC_unimport(g,t)	((t)->imported = 0, (g)->importepoch++)
-#define isimportkey(k)	ttisshrstring(k)
+#define isimportkey(k)	(ttisshrstring(k) || mayequalshort(k))
 #define isimportstr(ts)	strisshr(ts)
 #define luaC_setimportkey(ts)	((void)(ts))
 #else
@@ -101,8 +99,9 @@
 #define isimported(t)	testbit((t)->marked, IMPORTBIT)
 #define luaC_setimport(t)	l_setbit((t)->marked, IMPORTBIT)
 #define luaC_unimport(g,t)	(resetbit((t)->marked, IMPORTBIT), (g)->importepoch++)
-/* import keys are short strings, which are interned: a write finds the mark */
-#define isimportkey(k)	(ttisshrstring(k) && testbit(tsvalue(k)->marked, IMPORTBIT))
+/* import keys are short strings, which are interned: a write finds the mark
+   (a short external string is not interned, so it may equal any of them) */
+#define isimportkey(k)	(ttisshrstring(k) ? testbit(tsvalue(k)->marked, IMPORTBIT) : mayequalshort(k))
 #define isimportstr(ts)	testbit((ts)->marked, IMPORTBIT)  /* (only short strings get it) */
 #define luaC_setimportkey(ts)	l_setbit((ts)->marked, IMPORTBIT)
 #endif

@@ -40,6 +40,8 @@
 #define isreadonly(t)		((t)->flags & BITRONLY)
 #define setreadonly(t)		((t)->flags |= BITRONLY)
 #define setnotreadonly(t)	((t)->flags &= cast_byte(~BITRONLY))
+#else
+#define isreadonly(t)		0
 #endif
 
 

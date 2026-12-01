@@ -651,10 +651,12 @@ static int luaB_defer (lua_State *L) {
 static int luaB_joaat (lua_State *L) {
   /* Handling numbers/booleans is an undocumented hand-holding feature */
   const int type = lua_type(L, 1);
+  lua_Integer hash;
   if (type != LUA_TNUMBER && type != LUA_TBOOLEAN && type != LUA_TSTRING)
     return luaL_typeerror(L, 1, lua_typename(L, LUA_TSTRING));
 
-  lua_pushinteger(L, luaglm_tohash(L, 1, lua_toboolean(L, 2)));
+  hash = luaglm_tohash(L, 1, lua_toboolean(L, 2));
+  lua_pushinteger(L, lua_toboolean(L, 3) ? (lua_Integer)((lua_Unsigned)hash & 0xFFFFFFFFu) : hash);
   return 1;
 }
 #endif
@@ -970,9 +972,6 @@ static const luaL_Reg base_funcs[] = {
   {"type", luaB_type},
   {"xpcall", luaB_xpcall},
 #if defined(GRIT_POWER_DEFER_OLD)
-  #if defined(GRIT_POWER_DEFER)
-    #error "Inconsistent defer configuration"
-  #endif
   {"defer", luaB_defer},
 #elif defined(GRIT_POWER_DEFER)
   {"func2close", luaB_defer},
@@ -1038,7 +1037,7 @@ static const luaL_Reg glsl_funcs[] = {
   {"floor", luaglm_floor},
   {"trunc", luaglm_trunc},
   {"round", luaglm_round},
-  {"roundEven", luaglm_round},
+  {"roundEven", luaglm_roundEven},
   {"ceil", luaglm_ceil},
   {"fract", luaglm_fract},
   {"mod", luaglm_mod},

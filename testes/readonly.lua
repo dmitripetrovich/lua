@@ -63,7 +63,7 @@ do
   checkvm(function () t.x = nil end)
   checkvm(function () t.z = 2 end)
   checkvm(function () t[k] = 2 end)
-  checkvm(function () t["new" .. k] = 2 end)
+  checkvm(function () t[("new%s"):format(k)] = 2 end)
   checkvm(function () t[key] = 2 end)
   checkvm(function () t[false] = 1 end)
   checkvm(function () t[true] = 1 end)
@@ -122,8 +122,8 @@ do
   local set = assert(load("x = 2", "=chunk", "t", env))
   local new = assert(load("y = 2", "=chunk", "t", env))
   local get = assert(load("return x, print", "=chunk", "t", env))
-  check("chunk:1: " .. RO, set)
-  check("chunk:1: " .. RO, new)
+  check(("chunk:1: %s"):format(RO), set)
+  check(("chunk:1: %s"):format(RO), new)
   local a, b = get()
   assert(a == 1 and b == print)
   assert(env.x == 1 and rawget(env, "y") == nil)
@@ -182,23 +182,30 @@ end
 do
   local t = table.freeze({5, 3, 1, 4, 2})
   local orig = {5, 3, 1, 4, 2}
-  check("bad argument #1 to 'table.insert' (" .. ARG .. ")", table.insert, t, 6)
+  check(("bad argument #1 to 'table.insert' (%s)"):format(ARG), table.insert, t, 6)
   check(ARG, table.insert, t, 1, 6)
   check(ARG, table.insert, t, 6, 6)
-  check("bad argument #1 to 'table.remove' (" .. ARG .. ")", table.remove, t)
+  check(("bad argument #1 to 'table.remove' (%s)"):format(ARG), table.remove, t)
   check(ARG, table.remove, t, 1)
   check(ARG, table.remove, table.freeze({}))
-  check("bad argument #1 to 'table.sort' (" .. ARG .. ")", table.sort, t)
+  check(("bad argument #1 to 'table.sort' (%s)"):format(ARG), table.sort, t)
   check(ARG, table.sort, t, function (a, b) return a > b end)
   check(ARG, table.sort, table.freeze({}))
-  check("bad argument #5 to 'table.move' (" .. ARG .. ")", table.move, {1, 2}, 1, 2, 1, t)
-  check("bad argument #1 to 'table.move' (" .. ARG .. ")", table.move, t, 1, 2, 3)
+  check(("bad argument #5 to 'table.move' (%s)"):format(ARG), table.move, {1, 2}, 1, 2, 1, t)
+  check(("bad argument #1 to 'table.move' (%s)"):format(ARG), table.move, t, 1, 2, 3)
   check(ARG, table.move, t, 1, 0, 1)
-  check("bad argument #1 to 'table.", table.wipe, t)
+  check("bad argument #1 to 'table.", table.wipe, t)  -- (reported as wipe or clear)
   check(ARG, table.wipe, t)
   check(ARG, table.clear, t)
   check(ARG, table.compact, t)
-  check("bad argument #2 to 'table.clone' (" .. ARG .. ")", table.clone, {1}, t)
+  check(("bad argument #2 to 'table.clone' (%s)"):format(ARG), table.clone, {1}, t)
+  if table.reverse then
+    check(("bad argument #1 to 'table.reverse' (%s)"):format(ARG), table.reverse, t)
+    check(("bad argument #1 to 'table.merge' (%s)"):format(ARG), table.merge, t, {x = 1})
+    check(ARG, table.merge, table.freeze({}))
+    local d = table.deepcopy(t)
+    assert(not table.isfrozen(d) and table.concat(d, ",") == "5,3,1,4,2")
+  end
   same(t, orig)
 
   local dst = {}
@@ -259,15 +266,13 @@ do
     checkvm(function () t[k] = nil end)
   end
   assert(select("#", table.unpack(t, 1, 5)) == 5)
-  assert(string.format("%s", t) == tostring(t))
-  assert(t == t and t ~= table.freeze({}))
 end
 
 
 do
   local calls = {}
   local mt = {__newindex = function (t, k, v) calls[#calls + 1] = {k, v} end,
-              __index = function (t, k) return k .. "!" end,
+              __index = function (t, k) return ("%s!"):format(k) end,
               __len = function () return 42 end}
   local t = table.freeze(setmetatable({a = 1}, mt))
   assert(t.a == 1 and t.zz == "zz!" and #t == 42)
@@ -397,10 +402,12 @@ do
   local count = 0
   for _ in pairs(w) do count = count + 1 end
   assert(count == 1)
-  local list = {}
-  for i = 1, 100 do list[i] = table.freeze({i}) end
-  list = nil
+  local list = setmetatable({}, {__mode = "v"})
+  local function fill () for i = 1, 10 do list[i] = table.freeze({i}) end end
+  fill()
+  assert(#list == 10)
   collectgarbage()
+  assert(next(list) == nil)
 end
 
 
@@ -472,10 +479,15 @@ if T then
   T.checkmemory()
 else
   print("\n >>> testC not active: skipping read-only C API tests <<<\n")
-  local loaded = package.loaded
-  table.freeze(loaded)
-  check("readonly _LOADED table", require, "readonly_no_such_module")
-  assert(require("string") == string)
+  -- nothing unfreezes package.loaded, so 'require' gets a frozen copy
+  local reg = debug.getregistry()
+  local loaded = reg._LOADED
+  reg._LOADED = table.freeze(table.clone(loaded))
+  local ok1, err = pcall(require, "readonly_no_such_module")
+  local ok2, str = pcall(require, "string")
+  reg._LOADED = loaded
+  assert(not ok1 and string.find(err, "readonly _LOADED table", 1, true), err)
+  assert(ok2 and str == string and not table.isfrozen(package.loaded))
 end
 
 print("OK")

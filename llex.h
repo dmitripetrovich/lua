@@ -34,9 +34,6 @@ enum RESERVED {
   TK_AND = FIRST_RESERVED, TK_BREAK,
   TK_DO, TK_ELSE, TK_ELSEIF, TK_END, TK_FALSE, TK_FOR, TK_FUNCTION,
   TK_GLOBAL, TK_GOTO, TK_IF, TK_IN, TK_LOCAL,
-#if defined(GRIT_POWER_DEFER)
-  TK_DEFER,
-#endif
 #if defined(GRIT_POWER_SWITCH)
   TK_CASE, TK_SWITCH,
 #endif
@@ -105,6 +102,9 @@ typedef struct LexState {
 #if defined(GRIT_POWER_CONTINUE)
   TString *ctnn;
   TString *ctnl;
+#endif
+#if defined(GRIT_POWER_DEFER)
+  TString *dfrn;
 #endif
 #if defined(GRIT_POWER_INTERP)
   int interpn;  /* string interpolations open around the current token */

@@ -594,9 +594,9 @@ static int scan (const unsigned char *s, size_t len, size_t *off, uint64_t *item
     p = end;
     if (o.type == LMSGPACK_ARRAY || o.type == LMSGPACK_MAP) {
       uint64_t n = (o.type == LMSGPACK_MAP) ? 2 * (uint64_t)o.via.map.size : o.via.array.size;
+      if (top >= maxdepth)
+        return LMSGPACK_ERROR_DEPTH;
       if (n > 0) {
-        if (top >= maxdepth)
-          return LMSGPACK_ERROR_DEPTH;
         *items += n;
         remain[top++] = n;
         continue;

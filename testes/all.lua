@@ -4,7 +4,7 @@
 
 global <const> *
 
-global _soft, _port, _nomsg
+global _soft, _nomsg
 global T
 
 local version = "LuaGLM 5.5"
@@ -23,8 +23,6 @@ _G.ARG = arg   -- save arg for other tests
 -- defaults are for Linux; test everything.
 -- Make true to avoid long or memory consuming tests
 _soft = rawget(_G, "_soft") or false
--- Make true to avoid non-portable tests
-_port = rawget(_G, "_port") or false
 -- Make true to avoid messages about tests not performed
 _nomsg = rawget(_G, "_nomsg") or false
 
@@ -33,7 +31,6 @@ local usertests = rawget(_G, "_U")
 
 if usertests then
   _soft = true   -- avoid tests that take too long
-  _port = true   -- avoid non-portable tests
   _nomsg = true  -- avoid messages about tests not performed
 end
 
@@ -198,7 +195,10 @@ dofile('sort.lua', true)
 dofile('bitwise.lua')
 assert(dofile('verybig.lua', true) == 10); collectgarbage()
 dofile('files.lua')
+-- (bwcoercion.lua and tracegc.lua are modules that other tests require;
+-- heavy.lua is a manual stress test that needs gigabytes of memory)
 
+-- tests for the fork's extensions
 dofile('ext.lua')
 if package.preload.json then
   dofile('json.lua')
@@ -226,12 +226,28 @@ if rawget(_G, "strict") then
 else
   Message("\n >>> strict not compiled: skipping strict.lua <<<\n")
 end
-dofile('readonly.lua')
+if utf8.width then
+  dofile('utf8x.lua')
+else
+  Message("\n >>> utf8 helpers not compiled: skipping utf8x.lua <<<\n")
+end
+if T then
+  dofile('host.lua')
+else
+  Message("\n >>> no test library: skipping host.lua <<<\n")
+end
 dofile('lglm.lua')
-if load("defer end") then 
+if load("defer end") then
   dofile('defer.lua')
 else
   Message("\n >>> defer statement not compiled: skipping defer.lua <<<\n")
+end
+dofile('proofs.lua')
+-- (last: it leaves 'package.loaded' read-only)
+if table.freeze then
+  dofile('readonly.lua')
+else
+  Message("\n >>> read-only tables not compiled: skipping readonly.lua <<<\n")
 end
 
 if #msgs > 0 then
@@ -253,7 +269,8 @@ assert(debug == nil)
 
 local debug = require "debug"
 
-print(string.format("%d-bit integers, %d-bit floats", string.packsize("j") * 8, string.packsize("n") * 8))
+print(string.format("%d-bit integers, %d-bit floats",
+        string.packsize("j") * 8, string.packsize("n") * 8))
 
 debug.sethook(function (a) assert(type(a) == 'string') end, "cr")
 
@@ -266,25 +283,8 @@ assert(Cstack == Cstacklevel(),
 
 end   --)
 
-local _G, showmem, print, format, clock, time, difftime,
-      assert, open, warn =
-      _G, showmem, print, string.format, os.clock, os.time, os.difftime,
-      assert, io.open, warn
-
--- file with time of last performed test
-local fname = T and "time-debug.txt" or "time.txt"
-local lasttime
-
-if not usertests then
-  -- open file with time of last performed test
-  local f = io.open(fname)
-  if f then
-    lasttime = assert(tonumber(f:read'a'))
-    f:close();
-  else   -- no such file; assume it is recording time for first time
-    lasttime = nil
-  end
-end
+local _G, showmem, print, format, clock, time, difftime =
+      _G, showmem, print, string.format, os.clock, os.time, os.difftime
 
 -- erase (almost) all globals
 print('cleaning all!!!!')
@@ -306,17 +306,6 @@ local clocktime = clock() - initclock
 walltime = difftime(time(), walltime)
 
 print(format("\n\ntotal time: %.2fs (wall time: %gs)\n", clocktime, walltime))
-
-if not usertests then
-  lasttime = lasttime or clocktime    -- if no last time, ignore difference
-  -- check whether current test time differs more than 5% from last time
-  local diff = (clocktime - lasttime) / lasttime
-  local tolerance = 0.05    -- 5%
-  if (diff >= tolerance or diff <= -tolerance) then
-    warn(format("#time difference from previous test: %+.1f%%", diff * 100))
-  end
-  assert(open(fname, "w")):write(clocktime):close()
-end
 
 print("final OK !!!")
 

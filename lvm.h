@@ -107,7 +107,7 @@ typedef enum {
 #define isguardedstr(h,ts)	isreadonly(h)
 #endif
 
-#if defined(GRIT_POWER_READONLY)
+#if defined(GRIT_POWER_READONLY) || defined(GRIT_POWER_IMPORT)
 #define luaV_fastset(t,k,val,hres,f) \
   (hres = (!ttistable(t) ? HNOTATABLE : \
            l_unlikely(isguardedkey(hvalue(t), k)) ? HNOTFOUND : \

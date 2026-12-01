@@ -5,7 +5,7 @@
 ** library, for embedding; otherwise it is the stand-alone interpreter:
 **
 ** $ cc -O2 -std=c99 -DLUA_USE_LINUX -Wl,-E -I. -isystem cglm/include \
-**     -o lua lbundle.c <the .c files of libs/json and libs/msgpack> -lm -ldl
+**     -o lua lbundle.c ljson.c ljsonlib.c lmsgpack.c lmsgpacklib.c -lm -ldl
 **
 ** (the json and msgpack libraries are separate translation units).
 */

@@ -21,8 +21,8 @@
 #include "llimits.h"
 
 #if defined(GRIT_POWER_LIBS)
-#include "libs/json/ljsonlib.h"
-#include "libs/msgpack/lmsgpacklib.h"
+#include "ljsonlib.h"
+#include "lmsgpacklib.h"
 #endif
 
 

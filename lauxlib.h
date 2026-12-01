@@ -113,6 +113,16 @@ LUALIB_API int (luaL_loadstring) (lua_State *L, const char *s);
 
 LUALIB_API lua_State *(luaL_newstate) (void);
 
+/* a state whose allocations stay within 'limit' bytes (0: no limit) */
+typedef struct luaL_MemLimit {
+  size_t limit;
+  size_t used;
+} luaL_MemLimit;
+
+LUALIB_API void *(luaL_limitalloc) (void *ud, void *ptr, size_t osize,
+                                                         size_t nsize);
+LUALIB_API lua_State *(luaL_newstatelimit) (luaL_MemLimit *m);
+
 LUALIB_API unsigned (luaL_makeseed) (lua_State *L);
 
 LUALIB_API lua_Integer (luaL_len) (lua_State *L, int idx);

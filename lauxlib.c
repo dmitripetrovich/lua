@@ -318,7 +318,7 @@ LUALIB_API int luaL_execresult (lua_State *L, int stat) {
 ** =======================================================
 */
 
-#if defined(LUA_SANDBOX)
+#if defined(GRIT_POWER_SANDBOX)
 static void exactargs(lua_State* L, int expected) {
   int nargs = lua_gettop(L);
   if (nargs != expected)
@@ -379,7 +379,8 @@ LUALIB_API int luaL_newmetatable (lua_State *L, const char *tname) {
   lua_createtable(L, 0, 2);  /* create metatable */
   lua_pushstring(L, tname);
   lua_setfield(L, -2, "__name");  /* metatable.__name = tname */
-#if defined(LUA_SANDBOX)
+#if defined(GRIT_POWER_SANDBOX)
+  if (lua_getsandbox(L)) {
   lua_createtable(L, 0, 1); /* create metametatable */
   lua_pushcfunction(L, metametanewindex);
   lua_setfield(L, -2, "__newindex"); /* metametatable.__newindex = metametanewindex */
@@ -395,6 +396,7 @@ LUALIB_API int luaL_newmetatable (lua_State *L, const char *tname) {
   lua_setfield(L, -2, "__metatable");  /* proxymt.__metatable = proxy */
   lua_setmetatable(L, -2); /* set proxy metatable = proxymt */
   lua_setfield(L, -2, "__metatable");  /* metatable.__metatable = proxy */
+  }
 #endif
   lua_pushvalue(L, -1);
   lua_setfield(L, LUA_REGISTRYINDEX, tname);  /* registry.name = metatable */
@@ -1049,23 +1051,24 @@ LUALIB_API const char *luaL_tolstring (lua_State *L, int idx, size_t *len) {
       case LUA_TNIL:
         lua_pushliteral(L, "nil");
         break;
-#if defined(LUA_SANDBOX)
-      case LUA_TLIGHTUSERDATA:  /* (no opaque id for a bare pointer) */
-        lua_pushliteral(L, "userdata");
-        break;
-#endif
       default: {
         int tt = luaL_getmetafield(L, idx, "__name");  /* try name */
         const char *kind = (tt == LUA_TSTRING) ? lua_tostring(L, -1) :
                                                  luaL_typename(L, idx);
-#if defined(LUA_SANDBOX)
-        char buff[64];
-        lua_Integer id = lua_opaqueid(L, idx);
-        l_sprintf(buff, 64, LUA_OPAQUEID_FMT, (LUAI_UACINT)id);
-        lua_pushfstring(L, "%s: %s", kind, buff);
-#else
-        lua_pushfstring(L, "%s: %p", kind, lua_topointer(L, idx));
+#if defined(GRIT_POWER_SANDBOX)
+        if (lua_getsandbox(L)) {
+          if (lua_type(L, idx) == LUA_TLIGHTUSERDATA)  /* (no opaque id for a bare pointer) */
+            lua_pushliteral(L, "userdata");
+          else {
+            char buff[64];
+            lua_Integer id = lua_opaqueid(L, idx);
+            l_sprintf(buff, 64, LUA_OPAQUEID_FMT, (LUAI_UACINT)id);
+            lua_pushfstring(L, "%s: %s", kind, buff);
+          }
+        }
+        else
 #endif
+        lua_pushfstring(L, "%s: %p", kind, lua_topointer(L, idx));
         if (tt != LUA_TNIL)
           lua_remove(L, -2);  /* remove '__name' */
         break;
@@ -1323,6 +1326,66 @@ LUALIB_API lua_State *(luaL_newstate) (void) {
 }
 
 
+/*
+** Allocator for 'luaL_newstatelimit': 'ud' is a 'luaL_MemLimit', which
+** counts the bytes in use and refuses to grow past its limit (Lua then
+** collects garbage and retries, or raises a memory error). Shrinking
+** never fails, as Lua requires.
+*/
+LUALIB_API void *luaL_limitalloc (void *ud, void *ptr, size_t osize,
+                                                      size_t nsize) {
+  luaL_MemLimit *m = (luaL_MemLimit *)ud;
+  size_t old = (ptr == NULL) ? 0 : osize;
+  void *nptr;
+  if (nsize == 0) {
+    free(ptr);
+    m->used -= old;
+    return NULL;
+  }
+  if (nsize > old && m->limit != 0 &&
+      (nsize - old > m->limit || m->used > m->limit - (nsize - old)))
+    return NULL;
+  nptr = realloc(ptr, nsize);
+  if (nptr == NULL && nsize > old)
+    return NULL;
+  if (nptr == NULL)  /* a shrink that failed: keep the old block */
+    nptr = ptr;
+  else
+    m->used = m->used - old + nsize;
+  return nptr;
+}
+
+
+#if defined(GRIT_POWER_ALLOWANCE)
+static size_t limitallowance (void *ud) {
+  luaL_MemLimit *m = (luaL_MemLimit *)ud;
+  if (m->limit == 0)
+    return ~(size_t)0;
+  return (m->used < m->limit) ? m->limit - m->used : 0;
+}
+#endif
+
+
+/*
+** A new state whose memory stays within 'm->limit' bytes. 'm' must
+** outlive the state; the host may change 'm->limit' at any time and
+** read 'm->used' for the bytes in use.
+*/
+LUALIB_API lua_State *(luaL_newstatelimit) (luaL_MemLimit *m) {
+  lua_State *L;
+  m->used = 0;
+  L = lua_newstate(luaL_limitalloc, m, luaL_makeseed(NULL));
+  if (l_likely(L)) {
+    lua_atpanic(L, &panic);
+    lua_setwarnf(L, warnfon, L);
+#if defined(GRIT_POWER_ALLOWANCE)
+    lua_setallowance(L, limitallowance);
+#endif
+  }
+  return L;
+}
+
+
 #if defined(GRIT_POWER_CHECKHOOK) || defined(GRIT_POWER_BUDGET)
 LUALIB_API void (luaL_checkhook) (lua_State *L, lua_Unsigned steps) {
   lua_checkhook(L, (steps > (lua_Unsigned)INT_MAX) ? INT_MAX : (int)steps);
@@ -1350,6 +1413,7 @@ typedef struct Inspect {
   size_t indentlen;
   int oneline;
   size_t width;
+  size_t prefix;  /* length of the 'key = ' text before the next table */
   int sort;
   int metatables;
   size_t steps;
@@ -1609,8 +1673,9 @@ static int inspect_table (Inspect *I, int idx, lua_Integer level) {
   lua_State *L = I->L;
   int base, keys, entries, label = 0, multi = 0, oneline;
   lua_Integer arr = 0, nkeys = 0, shown = 0, count = 0, k;
-  size_t total = 0;
+  size_t total = 0, prefix = I->prefix;
   luaL_Buffer b;
+  I->prefix = 0;
   idx = lua_absindex(L, idx);
   luaL_checkstack(L, 12, "inspect");
   lua_pushvalue(L, idx);
@@ -1676,25 +1741,29 @@ static int inspect_table (Inspect *I, int idx, lua_Integer level) {
       lua_pushliteral(L, "] = ");
       lua_concat(L, 3);
     }
+    I->prefix = lua_rawlen(L, -1);
     multi |= inspect_value(I, kpos + 1, level + 1);
+    I->prefix = 0;
     lua_concat(L, 2);
     inspect_entry(L, entries, &count, &total);
     lua_settop(L, kpos - 1);
-  }
-  if (I->metatables && lua_getmetatable(L, idx)) {
-    int mpos = lua_gettop(L);
-    lua_pushliteral(L, "<metatable> = ");
-    multi |= inspect_value(I, mpos, level + 1);
-    lua_concat(L, 2);
-    inspect_entry(L, entries, &count, &total);
-    lua_settop(L, mpos - 1);
   }
   if (arr + nkeys > shown) {
     lua_pushfstring(L, "... (%I more)", (LUAI_UACINT)(arr + nkeys - shown));
     inspect_entry(L, entries, &count, &total);
   }
+  if (I->metatables && lua_getmetatable(L, idx)) {
+    int mpos = lua_gettop(L);
+    lua_pushliteral(L, "<metatable> = ");
+    I->prefix = lua_rawlen(L, -1);
+    multi |= inspect_value(I, mpos, level + 1);
+    I->prefix = 0;
+    lua_concat(L, 2);
+    inspect_entry(L, entries, &count, &total);
+    lua_settop(L, mpos - 1);
+  }
   oneline = I->oneline ||
-            (!multi && (size_t)level * I->indentlen + total + 2 <= I->width);
+            (!multi && (size_t)level * I->indentlen + prefix + total + 2 <= I->width);
   luaL_buffinit(L, &b);
   if (label) {
     char buff[32];
@@ -1788,6 +1857,7 @@ LUALIB_API const char *luaL_inspect (lua_State *L, int idx, int opts) {
   I.depth = inspect_intoption(L, opts, "depth", LUA_MAXINTEGER);
   I.items = inspect_intoption(L, opts, "items", LUA_MAXINTEGER);
   I.width = (size_t)inspect_intoption(L, opts, "width", 80);
+  I.prefix = 0;
   I.sort = inspect_booloption(L, opts, "sort", 1);
   I.metatables = inspect_booloption(L, opts, "metatables", 0);
   switch (lua_getfield(L, opts, "indent")) {  /* it stays on the stack */

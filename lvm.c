@@ -408,7 +408,7 @@ void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
       hres = HNOTATABLE;
     else {
       Table *h = hvalue(t);  /* next call can change the value at 't' */
-#if defined(GRIT_POWER_READONLY)
+#if defined(GRIT_POWER_READONLY) || defined(GRIT_POWER_IMPORT)
       if (l_unlikely(isguardedkey(h, key))) {  /* as in 'luaV_fastset' */
         hres = HNOTFOUND;
         continue;  /* the loop's start handles both cases */
@@ -725,15 +725,30 @@ int luaV_equalobj (lua_State *L, const TValue *t1, const TValue *t2) {
       case LUA_VSHRSTR:
         return eqshrstr(tsvalue(t1), tsvalue(t2));
 #if defined(GRIT_POWER_BLOB)
+      /* blobs are mutable: raw equality (and so table keys) goes by
+         identity, '==' compares their contents */
       case LUA_VBLOBSTR:
+        if (tsvalue(t1) == tsvalue(t2)) return 1;
+        else if (L == NULL) return 0;
+        return luaS_eqstr(tsvalue(t1), tsvalue(t2));
 #endif
       case LUA_VLNGSTR:
         return luaS_eqstr(tsvalue(t1), tsvalue(t2));
       /* @LuaGLM: check type-specific metatable for TM_EQ */
-      case LUA_VVECTOR2: case LUA_VVECTOR3: case LUA_VVECTOR4: case LUA_VQUAT:
-      case LUA_VMATRIX2: case LUA_VMATRIX3: case LUA_VMATRIX4: {
+      case LUA_VVECTOR2: case LUA_VVECTOR3: case LUA_VVECTOR4: case LUA_VQUAT: {
         if (lglm_equalobj(t1, t2)) return 1;
         else if (L == NULL) return 0;
+        tm = luaT_gettmbyobj(L, t1, TM_EQ);
+        if (notm(tm))
+          tm = NULL;
+        break;  /* will try TM */
+      }
+      /* matrices are mutable objects: raw equality (and so table keys)
+         goes by identity, '==' compares their values */
+      case LUA_VMATRIX2: case LUA_VMATRIX3: case LUA_VMATRIX4: {
+        if (gcvalue(t1) == gcvalue(t2)) return 1;
+        else if (L == NULL) return 0;
+        else if (lglm_equalobj(t1, t2)) return 1;
         tm = luaT_gettmbyobj(L, t1, TM_EQ);
         if (notm(tm))
           tm = NULL;
@@ -849,7 +864,6 @@ void luaV_concat (lua_State *L, int total) {
 
 
 #if defined(GRIT_POWER_INTERP)
-#if !defined(LUA_SANDBOX)
 /*
 ** Address shown for a value without '__tostring' (as 'lua_topointer').
 */
@@ -865,7 +879,6 @@ static const void *objpointer (const TValue *o) {
       return iscollectable(o) ? gcvalue(o) : NULL;
   }
 }
-#endif
 
 
 /*
@@ -873,6 +886,18 @@ static const void *objpointer (const TValue *o) {
 ** does, for string interpolation. Unlike 'string.format', it does not
 ** depend on any global.
 */
+/* store the result of '__tostring' (at the top) in 'ra' and check it */
+static void tostringresult (lua_State *L, StkId ra) {
+  L->top.p--;
+  setobjs2s(L, ra, L->top.p);
+  if (ttisstring(s2v(ra)))
+    return;
+  if (!cvt2str(s2v(ra)))
+    luaG_runerror(L, "'__tostring' must return a string");
+  luaO_tostring(L, s2v(ra));
+}
+
+
 void luaV_tostring (lua_State *L, StkId ra) {
   ptrdiff_t res = savestack(L, ra);
   const TValue *o = s2v(ra);
@@ -894,14 +919,7 @@ void luaV_tostring (lua_State *L, StkId ra) {
     setobj2s(L, func + 1, o);
     L->top.p = func + 2;
     luaD_call(L, func, 1);
-    ra = restorestack(L, res);
-    L->top.p--;
-    setobjs2s(L, ra, L->top.p);
-    if (ttisstring(s2v(ra)))
-      return;
-    if (!cvt2str(s2v(ra)))
-      luaG_runerror(L, "'__tostring' must return a string");
-    luaO_tostring(L, s2v(ra));
+    tostringresult(L, restorestack(L, res));
   }
   else if (cvt2str(o))  /* number or vector */
     luaO_tostring(L, s2v(ra));
@@ -918,22 +936,24 @@ void luaV_tostring (lua_State *L, StkId ra) {
   }
   else {
     const char *kind = luaT_objtypename(L, o);
-#if defined(LUA_SANDBOX)  /* no addresses: an opaque id, as 'luaL_tolstring' */
-    char buff[64];
-    CallInfo *ci = L->ci;
-    ptrdiff_t citop = savestack(L, ci->top.p);
-    lua_Integer id;
-    luaD_checkstack(L, LUA_MINSTACK);
-    ci->top.p = L->top.p + LUA_MINSTACK;  /* room for the API calls */
-    lua_unlock(L);
-    id = lua_opaqueid(L, cast_int(restorestack(L, res) - ci->func.p));
-    lua_lock(L);
-    ci->top.p = restorestack(L, citop);
-    l_sprintf(buff, sizeof(buff), LUA_OPAQUEID_FMT, (LUAI_UACINT)id);
-    luaO_pushfstring(L, "%s: %s", kind, buff);
-#else
-    luaO_pushfstring(L, "%s: %p", kind, objpointer(o));
+#if defined(GRIT_POWER_SANDBOX)
+    if (G(L)->sandbox) {  /* no addresses: an opaque id, as 'luaL_tolstring' */
+      char buff[64];
+      CallInfo *ci = L->ci;
+      ptrdiff_t citop = savestack(L, ci->top.p);
+      lua_Integer id;
+      luaD_checkstack(L, LUA_MINSTACK);
+      ci->top.p = L->top.p + LUA_MINSTACK;  /* room for the API calls */
+      lua_unlock(L);
+      id = lua_opaqueid(L, cast_int(restorestack(L, res) - ci->func.p));
+      lua_lock(L);
+      ci->top.p = restorestack(L, citop);
+      l_sprintf(buff, sizeof(buff), LUA_OPAQUEID_FMT, (LUAI_UACINT)id);
+      luaO_pushfstring(L, "%s: %s", kind, buff);
+    }
+    else
 #endif
+    luaO_pushfstring(L, "%s: %p", kind, objpointer(o));
     ra = restorestack(L, res);
     L->top.p--;
     setobjs2s(L, ra, L->top.p);
@@ -1119,6 +1139,12 @@ void luaV_finishOp (lua_State *L) {
       luaV_concat(L, total);  /* concat them (may yield again) */
       break;
     }
+#if defined(GRIT_POWER_INTERP)
+    case OP_TOSTRING: {  /* yielded inside '__tostring' */
+      tostringresult(L, base + GETARG_A(inst));
+      break;
+    }
+#endif
     case OP_CLOSE: {  /* yielded closing variables */
       ci->u.l.savedpc--;  /* repeat instruction to close other vars. */
       break;

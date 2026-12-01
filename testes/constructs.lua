@@ -67,7 +67,7 @@ do   -- testing operators with different kinds of constants
   --  * floats with integral values
   local operand = {3, 100, 5.0, -10, -5.0, 10000, -10000}
   local operator = {"+", "-", "*", "/", "//", "%", "^",
-                    "&", "|", "^", "<<", ">>",
+                    "&", "|", "~", "<<", ">>",
                     "==", "~=", "<", ">", "<=", ">=",}
   for _, op in ipairs(operator) do
     local f = assert(load(string.format([[return function (x,y)

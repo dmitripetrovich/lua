@@ -18,7 +18,7 @@
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
   #define TASK_CLOCK_WIN
-#elif defined(__unix__) || defined(__APPLE__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(LUA_USE_C89)
   #include <unistd.h>
   #define TASK_CLOCK_POSIX
 #endif
