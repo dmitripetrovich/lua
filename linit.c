@@ -68,6 +68,8 @@ LUALIB_API void luaL_openselectedlibs (lua_State *L, int load, int preload) {
   lua_setfield(L, -2, LUA_JSON_LIBNAME);
   lua_pushcfunction(L, luaopen_msgpack);
   lua_setfield(L, -2, LUA_MSGPACK_LIBNAME);
+  lua_pushcfunction(L, luaopen_task);
+  lua_setfield(L, -2, LUA_TASKLIBNAME);
 #endif
   lua_pop(L, 1);  /* remove PRELOAD table */
 }

@@ -75,7 +75,7 @@ LDLIBS= -lm $(SYSLIBS)
 SRC= lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject \
 	lopcodes lparser lstate lstring ltable ltm lundump lvm lzio ltests lglm \
 	lauxlib lbaselib ldblib liolib lmathlib loslib ltablib lstrlib lutf8lib \
-	loadlib lcorolib linit \
+	loadlib lcorolib ltasklib linit \
 	libs/json/ljson libs/json/ljsonlib libs/msgpack/lmsgpack \
 	libs/msgpack/lmsgpacklib
 objs= $(addprefix $(1)/,$(addsuffix .o,$(SRC)))
@@ -94,7 +94,7 @@ TESTLIBS= testes/libs/lib1.so testes/libs/lib11.so testes/libs/lib2.so \
 ifeq ($(TEST),)
 test: build build/alt/lua build/tests/lua $(TESTLIBS)
 	cd testes && ulimit -S -s 1100 && ../build/lua -W -e"_port=true" all.lua
-	cd testes && ulimit -S -s 1100 && for f in ext defer lglm readonly json msgpack; do ../build/alt/lua -W $$f.lua || exit 1; done
+	cd testes && ulimit -S -s 1100 && for f in ext defer lglm readonly json msgpack task; do ../build/alt/lua -W $$f.lua || exit 1; done
 	cd testes && ulimit -S -s 1100 && ../build/tests/lua -W -e"_port=true" all.lua
 else
 test: build $(if $(filter defer defer.lua,$(TEST)),build/alt/lua) $(TESTLIBS)

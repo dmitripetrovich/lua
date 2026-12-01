@@ -839,7 +839,7 @@
 /* #define GRIT_POWER_GAMELUA */           /* GameLua host API extensions */
 
 /* Libraries */
-/* #define GRIT_POWER_LIBS */              /* json and msgpack libraries (libs/) */
+/* #define GRIT_POWER_LIBS */              /* json and msgpack (libs/) and task libraries */
 /* #define GRIT_POWER_STRBUF */            /* string.buffer string builder */
 /* #define GRIT_POWER_STDEXT */            /* startswith, endswith, math.sign, math.lerp */
 /* #define GRIT_POWER_FINDSPLIT */         /* string.split and table.find */

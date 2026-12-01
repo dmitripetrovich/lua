@@ -102,6 +102,9 @@
 /* standard library */
 #include "lbaselib.c"
 #include "lcorolib.c"
+#if defined(GRIT_POWER_LIBS)
+#include "ltasklib.c"
+#endif
 #include "ldblib.c"
 #include "liolib.c"
 #include "lmathlib.c"

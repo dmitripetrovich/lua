@@ -57,6 +57,9 @@ LUAMOD_API int (luaopen_utf8) (lua_State *L);
 #define LUA_GLMLIBNAME	"glm"
 LUAMOD_API int (luaopen_glm) (lua_State *L);
 
+#define LUA_TASKLIBNAME	"task"
+LUAMOD_API int (luaopen_task) (lua_State *L);
+
 
 /* open selected libraries */
 LUALIB_API void (luaL_openselectedlibs) (lua_State *L, int load, int preload);
