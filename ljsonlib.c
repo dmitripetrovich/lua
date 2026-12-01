@@ -774,6 +774,7 @@ static void encodeOther (lua_State *L, Encoder *E, int idx, int depth) {
 
 static void encodeValue (lua_State *L, Encoder *E, int idx, int depth) {
   ljson_Writer *w = E->w;
+  lua_charge(L, 1);  /* one unit per value, so a huge or cyclic-DAG encode can't outrun the budget */
   switch (lua_type(L, idx)) {
     case LUA_TNIL:
       ljson_write_null(w);

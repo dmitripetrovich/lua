@@ -85,6 +85,9 @@ LUAI_FUNC void luaD_hook (lua_State *L, int event, int line,
 LUAI_FUNC void luaD_hookcall (lua_State *L, CallInfo *ci);
 #if defined(GRIT_POWER_BUDGET)
 LUAI_FUNC void luaD_budget (lua_State *L);
+LUAI_FUNC void luaD_charge (lua_State *L, l_mem n);
+#else
+#define luaD_charge(L,n)	((void)0)
 #endif
 LUAI_FUNC int luaD_pretailcall (lua_State *L, CallInfo *ci, StkId func,
                                               int narg1, int delta);

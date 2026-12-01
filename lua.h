@@ -326,6 +326,7 @@ LUA_API void  (lua_setreadonly) (lua_State *L, int idx, int value);
 typedef void (*lua_Budget) (lua_State *L, void *ud);
 
 LUA_API void  (lua_setbudget) (lua_State *L, lua_Budget f, void *ud, int steps);
+LUA_API void  (lua_charge) (lua_State *L, int n);
 #endif
 
 #if defined(GRIT_POWER_FASTCALL)

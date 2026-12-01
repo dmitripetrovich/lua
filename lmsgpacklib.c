@@ -677,6 +677,7 @@ static void mp_encode_extended (mp_encoder *e, int idx) {
 
 static void mp_encode_any (mp_encoder *e, int idx, int level) {
   int t = lua_type(e->L, idx);
+  lua_charge(e->L, 1);  /* one unit per value, so a huge or cyclic-DAG pack can't outrun the budget */
   if (t == LUA_TTABLE && level >= e->maxdepth)
     luaL_error(e->L, "maximum table nesting depth exceeded");
   switch (t) {

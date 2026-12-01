@@ -516,6 +516,22 @@ void luaD_budget (lua_State *L) {
     L->top.p = restorestack(L, top);
   }
 }
+
+
+/*
+** Charge 'n' units of work to the budget, running the budget function if it
+** runs out. C library code (json/msgpack serialization) can loop for a long
+** time over one native call without passing through the VM's per-jump
+** 'budgetstep', so it charges the budget itself to keep a script from
+** stalling the host there. Safe to call wherever luaD_budget is: the budget
+** function may raise to stop the script, so callers must hold no raw stack
+** pointers across it (stack indices are fine).
+*/
+void luaD_charge (lua_State *L, l_mem n) {
+  global_State *g = G(L);
+  if (l_unlikely((g->budget -= n) <= 0))
+    luaD_budget(L);
+}
 #endif
 
 /*

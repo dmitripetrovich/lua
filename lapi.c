@@ -1678,6 +1678,11 @@ LUA_API void lua_setbudget (lua_State *L, lua_Budget f, void *ud, int steps) {
   g->budget = g->basebudget;
   lua_unlock(L);
 }
+
+
+LUA_API void lua_charge (lua_State *L, int n) {
+  luaD_charge(L, (l_mem)n);
+}
 #endif
 
 
