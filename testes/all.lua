@@ -221,6 +221,11 @@ if table.deepcopy then
 else
   Message("\n >>> table helpers not compiled: skipping tablex.lua <<<\n")
 end
+if rawget(_G, "strict") then
+  dofile('strict.lua')
+else
+  Message("\n >>> strict not compiled: skipping strict.lua <<<\n")
+end
 dofile('readonly.lua')
 dofile('lglm.lua')
 if load("defer end") then 

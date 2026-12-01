@@ -847,6 +847,7 @@
 /* #define GRIT_POWER_TABLEX */            /* table.keys, values, count, map, filter, reduce, any, all, slice, reverse, merge, equal, deepcopy */
 /* #define GRIT_POWER_EACH */              /* each() iterator */
 /* #define GRIT_POWER_INSPECT */           /* inspect() readable text of any value (luaL_inspect) */
+/* #define GRIT_POWER_STRICT */            /* strict() errors for undefined globals, with suggestions */
 /* #define GRIT_POWER_WOW */               /* strtrim, strsplit, table.wipe, ... */
 /* #define GRIT_POWER_CHRONO */            /* os.nanotime / os.microtime style clocks */
 /* #define GRIT_POWER_READLINE_HISTORY */  /* lua.c keeps a readline history file */

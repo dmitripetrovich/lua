@@ -674,6 +674,252 @@ static int luaB_inspect (lua_State *L) {
 #endif
 
 
+#if defined(GRIT_POWER_STRICT)
+/*
+** {======================================================
+** strict: errors for undefined globals
+** =======================================================
+*/
+
+/* key, in a strict metatable, of the metatable it replaced (or false) */
+static const char strictkey = 0;
+
+#define STRICT_NAMEMAX	64
+
+
+static int strict_lower (char c) {
+  return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : (unsigned char)c;
+}
+
+
+/*
+** Edit distance between 'a' and 'b', ignoring ASCII case, where a swap
+** of two neighbours costs one edit (optimal string alignment).
+*/
+static size_t strict_distance (const char *a, size_t la, const char *b, size_t lb) {
+  size_t r0[STRICT_NAMEMAX + 1], r1[STRICT_NAMEMAX + 1], r2[STRICT_NAMEMAX + 1];
+  size_t i, j;
+  for (j = 0; j <= lb; j++)
+    r1[j] = j;
+  for (i = 1; i <= la; i++) {
+    r2[0] = i;
+    for (j = 1; j <= lb; j++) {
+      int ca = strict_lower(a[i - 1]), cb = strict_lower(b[j - 1]);
+      size_t v = r1[j - 1] + (ca != cb);
+      if (r1[j] + 1 < v)
+        v = r1[j] + 1;
+      if (r2[j - 1] + 1 < v)
+        v = r2[j - 1] + 1;
+      if (i > 1 && j > 1 && ca == strict_lower(b[j - 2]) &&
+          strict_lower(a[i - 2]) == cb && r0[j - 2] + 1 < v)
+        v = r0[j - 2] + 1;
+      r2[j] = v;
+    }
+    memcpy(r0, r1, sizeof(r1));
+    memcpy(r1, r2, sizeof(r2));
+  }
+  return r1[lb];
+}
+
+
+/*
+** Looks among the string keys of the table at 't' for the name closest
+** to 'name', keeping the best so far (and its distance) at 'best'.
+*/
+static void strict_consider (lua_State *L, int t, const char *name, size_t len, int best, size_t *bestd) {
+  size_t steps = 0;
+  size_t most = (len <= 2) ? 0 : (len / 3 < 1) ? 1 : (len / 3 > 3) ? 3 : len / 3;
+  if (!lua_istable(L, t))
+    return;
+  lua_pushnil(L);
+  while (lua_next(L, t)) {
+    luaL_hooksteps(L, &steps, 1);
+    lua_pop(L, 1);
+    if (lua_type(L, -1) == LUA_TSTRING) {
+      size_t kl;
+      const char *k = lua_tolstring(L, -1, &kl);
+      size_t diff = (kl > len) ? kl - len : len - kl;
+      if (kl <= STRICT_NAMEMAX && diff <= most && strlen(k) == kl &&
+          !(kl == len && memcmp(k, name, len) == 0)) {
+        size_t d = strict_distance(name, len, k, kl);
+        if (d <= most && (d < *bestd || (d == *bestd &&
+            strcmp(k, lua_tostring(L, best)) < 0))) {
+          *bestd = d;
+          lua_pushvalue(L, -1);
+          lua_replace(L, best);
+        }
+      }
+    }
+  }
+}
+
+
+/*
+** Raises "<what> '<name>'", with the closest name of 'env', the declared
+** names and the replaced '__index' table as a suggestion.
+*/
+static int strict_error (lua_State *L, const char *what, int env, int declared, int oldindex) {
+  const char *name = lua_tostring(L, 2);
+  size_t len = lua_rawlen(L, 2), bestd = (size_t)-1;
+  int best;
+  luaL_checkstack(L, 8, "strict");
+  lua_pushliteral(L, "");
+  best = lua_gettop(L);
+  if (len <= STRICT_NAMEMAX && strlen(name) == len) {
+    strict_consider(L, env, name, len, best, &bestd);
+    strict_consider(L, declared, name, len, best, &bestd);
+    strict_consider(L, oldindex, name, len, best, &bestd);
+  }
+  luaL_where(L, 1);
+  if (bestd != (size_t)-1)
+    lua_pushfstring(L, "%s '%s' (did you mean '%s'?)", what, name, lua_tostring(L, best));
+  else
+    lua_pushfstring(L, "%s '%s'", what, name);
+  lua_concat(L, 2);
+  return lua_error(L);
+}
+
+
+/* __index (t, k); upvalues: the declared names, the replaced __index */
+static int strict_index (lua_State *L) {
+  lua_settop(L, 2);
+  if (!lua_isnil(L, lua_upvalueindex(2))) {
+    if (lua_isfunction(L, lua_upvalueindex(2))) {
+      lua_pushvalue(L, lua_upvalueindex(2));
+      lua_pushvalue(L, 1);
+      lua_pushvalue(L, 2);
+      lua_call(L, 2, 1);
+    }
+    else {
+      lua_pushvalue(L, 2);
+      lua_gettable(L, lua_upvalueindex(2));
+    }
+    if (!lua_isnil(L, -1))
+      return 1;
+    lua_pop(L, 1);
+  }
+  if (lua_type(L, 2) != LUA_TSTRING) {
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_pushvalue(L, 2);
+  if (lua_rawget(L, lua_upvalueindex(1)) != LUA_TNIL) {  /* declared */
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_pop(L, 1);
+  return strict_error(L, "undefined global", 1, lua_upvalueindex(1), lua_upvalueindex(2));
+}
+
+
+/*
+** __newindex (t, k, v); upvalues: the declared names, the replaced
+** __newindex and __index. A new name is declared when it is assigned
+** in a main chunk or from C; elsewhere that is an error.
+*/
+static int strict_newindex (lua_State *L) {
+  lua_settop(L, 3);
+  if (lua_type(L, 2) == LUA_TSTRING) {
+    lua_pushvalue(L, 2);
+    if (lua_rawget(L, lua_upvalueindex(1)) == LUA_TNIL) {
+      lua_Debug ar;
+      if (lua_getstack(L, 1, &ar) && lua_getinfo(L, "S", &ar) &&
+          strcmp(ar.what, "main") != 0 && strcmp(ar.what, "C") != 0)
+        return strict_error(L, "assignment to undeclared global", 1, lua_upvalueindex(1), lua_upvalueindex(3));
+      lua_pushvalue(L, 2);
+      lua_pushboolean(L, 1);
+      lua_rawset(L, lua_upvalueindex(1));
+    }
+    lua_pop(L, 1);
+  }
+  if (lua_isfunction(L, lua_upvalueindex(2))) {
+    lua_pushvalue(L, lua_upvalueindex(2));
+    lua_insert(L, 1);
+    lua_call(L, 3, 0);
+  }
+  else if (!lua_isnil(L, lua_upvalueindex(2)))
+    lua_settable(L, lua_upvalueindex(2));
+  else
+    lua_rawset(L, 1);
+  return 0;
+}
+
+
+static int luaB_strict (lua_State *L) {
+  int on = lua_isnone(L, 2) || lua_toboolean(L, 2);
+  int strict;
+  if (lua_isnoneornil(L, 1)) {
+    lua_settop(L, 1);
+    lua_pushglobaltable(L);
+    lua_replace(L, 1);
+  }
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_settop(L, 1);
+  if (!lua_getmetatable(L, 1))
+    lua_pushnil(L);  /* 2: the current metatable */
+  strict = lua_istable(L, 2) && lua_rawgetp(L, 2, &strictkey) != LUA_TNIL;
+  if (!strict)
+    lua_settop(L, 2);
+  if (on == strict) {  /* nothing to do */
+    lua_settop(L, 1);
+    return 1;
+  }
+  if (!on) {  /* put back the metatable strict replaced */
+    if (!lua_istable(L, 3))
+      lua_pushnil(L);
+    lua_setmetatable(L, 1);
+    lua_settop(L, 1);
+    return 1;
+  }
+  lua_newtable(L);  /* 3: the strict metatable */
+  if (lua_istable(L, 2)) {  /* keeps the other fields of the old one */
+    lua_pushnil(L);
+    while (lua_next(L, 2)) {
+      if (lua_type(L, -2) == LUA_TSTRING &&
+          (strcmp(lua_tostring(L, -2), "__index") == 0 ||
+           strcmp(lua_tostring(L, -2), "__newindex") == 0)) {
+        lua_pop(L, 1);
+        continue;
+      }
+      lua_pushvalue(L, -2);
+      lua_insert(L, -2);
+      lua_rawset(L, 3);
+    }
+  }
+  lua_newtable(L);  /* 4: the declared names */
+  lua_pushvalue(L, 4);
+  if (lua_istable(L, 2))
+    lua_getfield(L, 2, "__index");
+  else
+    lua_pushnil(L);
+  lua_pushcclosure(L, strict_index, 2);
+  lua_setfield(L, 3, "__index");
+  lua_pushvalue(L, 4);
+  if (lua_istable(L, 2)) {
+    lua_getfield(L, 2, "__newindex");
+    lua_getfield(L, 2, "__index");
+  }
+  else {
+    lua_pushnil(L);
+    lua_pushnil(L);
+  }
+  lua_pushcclosure(L, strict_newindex, 3);
+  lua_setfield(L, 3, "__newindex");
+  if (lua_istable(L, 2))
+    lua_pushvalue(L, 2);
+  else
+    lua_pushboolean(L, 0);
+  lua_rawsetp(L, 3, &strictkey);
+  lua_pushvalue(L, 3);
+  lua_setmetatable(L, 1);
+  lua_settop(L, 1);
+  return 1;
+}
+
+/* }====================================================== */
+#endif
+
+
 #if defined(GRIT_POWER_WOW)
 static int luaB_scrub (lua_State *L) {
   int i;
@@ -706,6 +952,9 @@ static const luaL_Reg base_funcs[] = {
 #endif
 #if defined(GRIT_POWER_INSPECT)
   {"inspect", luaB_inspect},
+#endif
+#if defined(GRIT_POWER_STRICT)
+  {"strict", luaB_strict},
 #endif
   {"pcall", luaB_pcall},
   {"print", luaB_print},
