@@ -207,6 +207,16 @@ if package.preload.json then   -- json and msgpack libraries (GRIT_POWER_LIBS)
 else
   Message("\n >>> json and msgpack not compiled: skipping json.lua and msgpack.lua <<<\n")
 end
+if package.preload.task then   -- task library (GRIT_POWER_TASK)
+  dofile('task.lua')
+else
+  Message("\n >>> task library not compiled: skipping task.lua <<<\n")
+end
+if rawget(_G, "inspect") then   -- inspect() (GRIT_POWER_INSPECT)
+  dofile('inspect.lua')
+else
+  Message("\n >>> inspect not compiled: skipping inspect.lua <<<\n")
+end
 dofile('readonly.lua')
 dofile('lglm.lua')
 if load("defer end") then   -- 'defer' statement (GRIT_POWER_DEFER)

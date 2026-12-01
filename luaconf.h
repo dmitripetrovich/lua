@@ -839,12 +839,14 @@
 /* #define GRIT_POWER_GAMELUA */           /* GameLua host API extensions */
 
 /* Libraries */
-/* #define GRIT_POWER_LIBS */              /* json and msgpack (libs/) and task libraries */
+/* #define GRIT_POWER_LIBS */              /* json and msgpack libraries (libs/) */
+/* #define GRIT_POWER_TASK */              /* coroutine scheduler and futures */
 /* #define GRIT_POWER_STRBUF */            /* string.buffer string builder */
 /* #define GRIT_POWER_STDEXT */            /* startswith, endswith, math.sign, math.lerp */
 /* #define GRIT_POWER_FINDSPLIT */         /* string.split and table.find */
 /* #define GRIT_POWER_EACH */              /* each() iterator */
-/* #define GRIT_POWER_WOW */               /* WoW-style helpers: strtrim, strsplit, table.wipe, ... */
+/* #define GRIT_POWER_INSPECT */           /* inspect() readable text of any value (luaL_inspect) */
+/* #define GRIT_POWER_WOW */               /* strtrim, strsplit, table.wipe, ... */
 /* #define GRIT_POWER_CHRONO */            /* os.nanotime / os.microtime style clocks */
 /* #define GRIT_POWER_READLINE_HISTORY */  /* lua.c keeps a readline history file */
 

@@ -676,11 +676,11 @@ LUA_API void (lua_pushvector) (lua_State *L, const float *v, int length);
 
 
 /******************************************************************************
-* LuaGLM
-* Copyright (C) 2025 - gottfriedleibniz
-\******************************************************************************
 * cglm
 * Copyright (C) 2015 - Recep Aslantas <info@recp.me>
+\******************************************************************************
+* LuaGLM
+* Copyright (C) 2025 - gottfriedleibniz
 \******************************************************************************
 * Lua
 * Copyright (C) 1994-2026 Lua.org, PUC-Rio.

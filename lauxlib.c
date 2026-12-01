@@ -1330,12 +1330,504 @@ LUALIB_API void (luaL_checkhook) (lua_State *L, lua_Unsigned steps) {
 #endif
 
 
+#if defined(GRIT_POWER_INSPECT)
+/*
+** {======================================================
+** Inspect: readable text of any value
+** =======================================================
+*/
+
+#define INSPECT_MAXLEVEL	100
+
+typedef struct Inspect {
+  lua_State *L;
+  int seen;  /* table -> how many times it is reached */
+  int ids;  /* table -> its label, once printed */
+  int nextid;
+  lua_Integer depth;
+  lua_Integer items;
+  const char *indent;
+  size_t indentlen;
+  int oneline;
+  size_t width;
+  int sort;
+  int metatables;
+  size_t steps;
+} Inspect;
+
+
+static int inspect_value (Inspect *I, int idx, lua_Integer level);
+
+
+static void inspect_count (Inspect *I, int idx, lua_Integer level) {
+  lua_State *L = I->L;
+  lua_Integer n;
+  if (lua_type(L, idx) != LUA_TTABLE)
+    return;
+  idx = lua_absindex(L, idx);
+  luaL_checkstack(L, 4, "inspect");
+  lua_pushvalue(L, idx);
+  lua_rawget(L, I->seen);
+  n = lua_tointeger(L, -1);
+  lua_pop(L, 1);
+  lua_pushvalue(L, idx);
+  lua_pushinteger(L, n + 1);
+  lua_rawset(L, I->seen);
+  if (n > 0 || level >= I->depth || level >= INSPECT_MAXLEVEL)
+    return;
+  lua_pushnil(L);
+  while (lua_next(L, idx)) {
+    luaL_hooksteps(L, &I->steps, 1);
+    inspect_count(I, -2, level + 1);
+    inspect_count(I, -1, level + 1);
+    lua_pop(L, 1);
+  }
+  if (I->metatables && lua_getmetatable(L, idx)) {
+    inspect_count(I, -1, level + 1);
+    lua_pop(L, 1);
+  }
+}
+
+
+static void inspect_quote (luaL_Buffer *b, const char *s, size_t len) {
+  char q = (memchr(s, '"', len) && !memchr(s, '\'', len)) ? '\'' : '"';
+  size_t i;
+  luaL_addchar(b, q);
+  for (i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)s[i];
+    switch (c) {
+      case '\\': luaL_addstring(b, "\\\\"); break;
+      case '\a': luaL_addstring(b, "\\a"); break;
+      case '\b': luaL_addstring(b, "\\b"); break;
+      case '\f': luaL_addstring(b, "\\f"); break;
+      case '\n': luaL_addstring(b, "\\n"); break;
+      case '\r': luaL_addstring(b, "\\r"); break;
+      case '\t': luaL_addstring(b, "\\t"); break;
+      case '\v': luaL_addstring(b, "\\v"); break;
+      default: {
+        if (c == (unsigned char)q) {
+          luaL_addchar(b, '\\');
+          luaL_addchar(b, q);
+        }
+        else if (c < 32 || c == 127) {
+          char buff[8];
+          snprintf(buff, sizeof(buff), "\\%03u", (unsigned)c);
+          luaL_addstring(b, buff);
+        }
+        else
+          luaL_addchar(b, (char)c);
+        break;
+      }
+    }
+  }
+  luaL_addchar(b, q);
+}
+
+
+/* pushes the text of the value at 'idx', which isn't a table */
+static void inspect_scalar (Inspect *I, int idx) {
+  lua_State *L = I->L;
+  idx = lua_absindex(L, idx);
+  switch (lua_type(L, idx)) {
+    case LUA_TNIL:
+      lua_pushliteral(L, "nil");
+      return;
+    case LUA_TBOOLEAN:
+      lua_pushstring(L, lua_toboolean(L, idx) ? "true" : "false");
+      return;
+    case LUA_TSTRING: {
+      size_t len;
+      const char *s = lua_tolstring(L, idx, &len);
+      luaL_Buffer b;
+      luaL_buffinit(L, &b);
+      inspect_quote(&b, s, len);
+      luaL_pushresult(&b);
+      return;
+    }
+    case LUA_TNUMBER: {
+      if (!lua_isinteger(L, idx)) {
+        lua_Number n = lua_tonumber(L, idx);
+        if (n != n) {
+          lua_pushliteral(L, "0/0");
+          return;
+        }
+        if (n - n != 0) {  /* infinite */
+          lua_pushstring(L, n > 0 ? "math.huge" : "-math.huge");
+          return;
+        }
+      }
+      lua_pushvalue(L, idx);
+      lua_tostring(L, -1);  /* the number's own text, no metamethods */
+      return;
+    }
+    case LUA_TVECTOR:
+    case LUA_TMATRIX:
+      luaL_tolstring(L, idx, NULL);
+      return;
+    default:
+      break;
+  }
+  if (lua_type(L, idx) == LUA_TFUNCTION) {
+    lua_Debug ar;
+    lua_pushvalue(L, idx);
+    lua_getinfo(L, ">S", &ar);
+    if (*ar.what != 'C') {
+      lua_pushfstring(L, "<function %s:%d>", ar.short_src, ar.linedefined);
+      return;
+    }
+  }
+  luaL_tolstring(L, idx, NULL);
+  lua_pushfstring(L, "<%s>", lua_tostring(L, -1));
+  lua_remove(L, -2);
+}
+
+
+static int inspect_char (char c, int first) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (!first && c >= '0' && c <= '9');
+}
+
+
+/* can the string at 'idx' be written as 'name = value'? */
+static int inspect_isname (lua_State *L, int idx) {
+  static const char *const reserved[] = {
+    "and", "break", "case", "continue", "defer", "do", "else", "elseif",
+    "end", "false", "for", "function", "global", "goto", "if", "in",
+    "local", "nil", "not", "or", "repeat", "return", "switch", "then",
+    "true", "until", "while", NULL
+  };
+  const char *const *r;
+  size_t i, len;
+  const char *s;
+  if (lua_type(L, idx) != LUA_TSTRING)
+    return 0;
+  s = lua_tolstring(L, idx, &len);
+  if (len == 0)
+    return 0;
+  for (i = 0; i < len; i++)
+    if (!inspect_char(s[i], i == 0))
+      return 0;
+  for (r = reserved; *r; r++)
+    if (strcmp(*r, s) == 0)
+      return 0;
+  return 1;
+}
+
+
+/* keys sort as numbers, strings, booleans and then the rest */
+static int inspect_rank (lua_State *L, int idx) {
+  switch (lua_type(L, idx)) {
+    case LUA_TNUMBER: return 0;
+    case LUA_TSTRING: return 1;
+    case LUA_TBOOLEAN: return 2;
+    default: return 3;
+  }
+}
+
+
+static int inspect_less (lua_State *L, int a, int b) {
+  int ra = inspect_rank(L, a), rb = inspect_rank(L, b);
+  if (ra != rb)
+    return ra < rb;
+  switch (ra) {
+    case 0:
+      return lua_compare(L, a, b, LUA_OPLT);
+    case 1: {
+      size_t la, lb;
+      const char *sa = lua_tolstring(L, a, &la);
+      const char *sb = lua_tolstring(L, b, &lb);
+      int c = memcmp(sa, sb, la < lb ? la : lb);
+      return c < 0 || (c == 0 && la < lb);
+    }
+    case 2:
+      return !lua_toboolean(L, a) && lua_toboolean(L, b);
+    default:
+      return 0;  /* kept in traversal order */
+  }
+}
+
+
+/* stable merge sort of the 'n' values of the list at 'keys' */
+static void inspect_sort (Inspect *I, int keys, lua_Integer n) {
+  lua_State *L = I->L;
+  int src = keys, dst, tmp;
+  lua_Integer width;
+  lua_createtable(L, n < INT_MAX ? (int)n : INT_MAX, 0);
+  dst = lua_gettop(L);
+  for (width = 1; width < n; width *= 2) {
+    lua_Integer lo;
+    for (lo = 1; lo <= n; lo += 2 * width) {
+      lua_Integer mid = (lo + width - 1 < n) ? lo + width - 1 : n;
+      lua_Integer hi = (lo + 2 * width - 1 < n) ? lo + 2 * width - 1 : n;
+      lua_Integer i = lo, j = mid + 1, k = lo;
+      while (k <= hi) {
+        int left;
+        if (i > mid)
+          left = 0;
+        else if (j > hi)
+          left = 1;
+        else {
+          lua_rawgeti(L, src, i);
+          lua_rawgeti(L, src, j);
+          left = !inspect_less(L, -1, -2);
+          lua_pop(L, 2);
+        }
+        lua_rawgeti(L, src, left ? i++ : j++);
+        lua_rawseti(L, dst, k++);
+      }
+      luaL_hooksteps(L, &I->steps, (size_t)(hi - lo + 1));
+    }
+    tmp = src; src = dst; dst = tmp;
+  }
+  if (src != keys) {
+    lua_Integer k;
+    for (k = 1; k <= n; k++) {
+      lua_rawgeti(L, src, k);
+      lua_rawseti(L, keys, k);
+    }
+  }
+  lua_pop(L, 1);
+}
+
+
+static void inspect_addindent (Inspect *I, luaL_Buffer *b, lua_Integer level) {
+  for (; level > 0; level--)
+    luaL_addlstring(b, I->indent, I->indentlen);
+}
+
+
+/* stores the entry text on top (popped) as the next of the list at 'list' */
+static void inspect_entry (lua_State *L, int list, lua_Integer *count, size_t *total) {
+  size_t len;
+  lua_tolstring(L, -1, &len);
+  *total += len + 2;
+  lua_rawseti(L, list, ++*count);
+}
+
+
+/* pushes the text of the table at 'idx'; returns 1 if it takes lines */
+static int inspect_table (Inspect *I, int idx, lua_Integer level) {
+  lua_State *L = I->L;
+  int base, keys, entries, label = 0, multi = 0, oneline;
+  lua_Integer arr = 0, nkeys = 0, shown = 0, count = 0, k;
+  size_t total = 0;
+  luaL_Buffer b;
+  idx = lua_absindex(L, idx);
+  luaL_checkstack(L, 12, "inspect");
+  lua_pushvalue(L, idx);
+  if (lua_rawget(L, I->ids) == LUA_TNUMBER) {  /* printed already */
+    lua_pushfstring(L, "<table %I>", (LUAI_UACINT)lua_tointeger(L, -1));
+    lua_remove(L, -2);
+    return 0;
+  }
+  lua_pop(L, 1);
+  if (level >= I->depth || level >= INSPECT_MAXLEVEL) {
+    lua_pushliteral(L, "{...}");
+    return 0;
+  }
+  lua_pushvalue(L, idx);
+  lua_rawget(L, I->seen);
+  if (lua_tointeger(L, -1) > 1) {  /* reached more than once: label it */
+    label = ++I->nextid;
+    lua_pushvalue(L, idx);
+    lua_pushinteger(L, label);
+    lua_rawset(L, I->ids);
+  }
+  lua_pop(L, 1);
+  base = lua_gettop(L);
+  lua_newtable(L);  /* keys that aren't in the array part */
+  keys = base + 1;
+  lua_newtable(L);  /* the text of each entry */
+  entries = base + 2;
+  while (lua_rawgeti(L, idx, arr + 1) != LUA_TNIL) {
+    lua_pop(L, 1);
+    arr++;
+    luaL_hooksteps(L, &I->steps, 1);
+  }
+  lua_pop(L, 1);
+  lua_pushnil(L);
+  while (lua_next(L, idx)) {
+    lua_pop(L, 1);
+    luaL_hooksteps(L, &I->steps, 1);
+    if (!(lua_isinteger(L, -1) && lua_tointeger(L, -1) >= 1 &&
+          lua_tointeger(L, -1) <= arr)) {
+      lua_pushvalue(L, -1);
+      lua_rawseti(L, keys, ++nkeys);
+    }
+  }
+  if (I->sort && nkeys > 1)
+    inspect_sort(I, keys, nkeys);
+  for (k = 1; k <= arr && shown < I->items; k++, shown++) {
+    lua_rawgeti(L, idx, k);
+    multi |= inspect_value(I, -1, level + 1);
+    inspect_entry(L, entries, &count, &total);
+    lua_pop(L, 1);
+  }
+  for (k = 1; k <= nkeys && shown < I->items; k++, shown++) {
+    int kpos;
+    lua_rawgeti(L, keys, k);
+    kpos = lua_gettop(L);
+    lua_pushvalue(L, kpos);
+    lua_rawget(L, idx);
+    if (inspect_isname(L, kpos))
+      lua_pushfstring(L, "%s = ", lua_tostring(L, kpos));
+    else {
+      lua_pushliteral(L, "[");
+      multi |= inspect_value(I, kpos, level + 1);
+      lua_pushliteral(L, "] = ");
+      lua_concat(L, 3);
+    }
+    multi |= inspect_value(I, kpos + 1, level + 1);
+    lua_concat(L, 2);
+    inspect_entry(L, entries, &count, &total);
+    lua_settop(L, kpos - 1);
+  }
+  if (I->metatables && lua_getmetatable(L, idx)) {
+    int mpos = lua_gettop(L);
+    lua_pushliteral(L, "<metatable> = ");
+    multi |= inspect_value(I, mpos, level + 1);
+    lua_concat(L, 2);
+    inspect_entry(L, entries, &count, &total);
+    lua_settop(L, mpos - 1);
+  }
+  if (arr + nkeys > shown) {
+    lua_pushfstring(L, "... (%I more)", (LUAI_UACINT)(arr + nkeys - shown));
+    inspect_entry(L, entries, &count, &total);
+  }
+  oneline = I->oneline ||
+            (!multi && (size_t)level * I->indentlen + total + 2 <= I->width);
+  luaL_buffinit(L, &b);
+  if (label) {
+    char buff[32];
+    snprintf(buff, sizeof(buff), "<%d>", label);
+    luaL_addstring(&b, buff);
+  }
+  if (count == 0)
+    luaL_addstring(&b, "{}");
+  else {
+    luaL_addstring(&b, oneline ? "{ " : "{\n");
+    for (k = 1; k <= count; k++) {
+      if (!oneline)
+        inspect_addindent(I, &b, level + 1);
+      lua_rawgeti(L, entries, k);
+      luaL_addvalue(&b);
+      if (oneline)
+        luaL_addstring(&b, k < count ? ", " : " }");
+      else
+        luaL_addstring(&b, k < count ? ",\n" : "\n");
+    }
+    if (!oneline) {
+      inspect_addindent(I, &b, level);
+      luaL_addchar(&b, '}');
+    }
+  }
+  luaL_pushresult(&b);
+  lua_replace(L, base + 1);
+  lua_settop(L, base + 1);
+  return !oneline && count > 0;
+}
+
+
+/* pushes the text of the value at 'idx'; returns 1 if it takes lines */
+static int inspect_value (Inspect *I, int idx, lua_Integer level) {
+  if (lua_type(I->L, idx) == LUA_TTABLE)
+    return inspect_table(I, idx, level);
+  inspect_scalar(I, idx);
+  return 0;
+}
+
+
+static lua_Integer inspect_intoption (lua_State *L, int opts, const char *name, lua_Integer def) {
+  lua_Integer v = def;
+  if (lua_getfield(L, opts, name) != LUA_TNIL) {
+    int isnum;
+    lua_Number n = lua_tonumberx(L, -1, &isnum);
+    if (!isnum)
+      luaL_error(L, "inspect option '%s' must be a number", name);
+    if (!(n >= 0))
+      v = 0;
+    else if (n >= (lua_Number)LUA_MAXINTEGER)
+      v = LUA_MAXINTEGER;
+    else
+      v = (lua_Integer)n;
+  }
+  lua_pop(L, 1);
+  return v;
+}
+
+
+static int inspect_booloption (lua_State *L, int opts, const char *name, int def) {
+  int v = def;
+  if (lua_getfield(L, opts, name) != LUA_TNIL)
+    v = lua_toboolean(L, -1);
+  lua_pop(L, 1);
+  return v;
+}
+
+
+/*
+** Pushes a readable text of the value at 'idx'. 'opts' is the index of
+** a table of options (depth, items, indent, width, sort, metatables) or
+** 0 for the defaults.
+*/
+LUALIB_API const char *luaL_inspect (lua_State *L, int idx, int opts) {
+  Inspect I;
+  int start = lua_gettop(L);
+  idx = lua_absindex(L, idx);
+  luaL_checkstack(L, 8, "inspect");
+  if (opts != 0) {
+    opts = lua_absindex(L, opts);
+    luaL_checktype(L, opts, LUA_TTABLE);
+  }
+  else {
+    lua_newtable(L);  /* no options: all defaults */
+    opts = lua_gettop(L);
+  }
+  I.L = L;
+  I.nextid = 0;
+  I.steps = 0;
+  I.depth = inspect_intoption(L, opts, "depth", LUA_MAXINTEGER);
+  I.items = inspect_intoption(L, opts, "items", LUA_MAXINTEGER);
+  I.width = (size_t)inspect_intoption(L, opts, "width", 80);
+  I.sort = inspect_booloption(L, opts, "sort", 1);
+  I.metatables = inspect_booloption(L, opts, "metatables", 0);
+  switch (lua_getfield(L, opts, "indent")) {  /* it stays on the stack */
+    case LUA_TNIL:
+      lua_pop(L, 1);
+      lua_pushliteral(L, "  ");
+      I.oneline = 0;
+      break;
+    case LUA_TSTRING:
+      I.oneline = 0;
+      break;
+    default:
+      if (lua_toboolean(L, -1))
+        luaL_error(L, "inspect option 'indent' must be a string or false");
+      lua_pop(L, 1);
+      lua_pushliteral(L, "");
+      I.oneline = 1;
+      break;
+  }
+  I.indent = lua_tolstring(L, -1, &I.indentlen);
+  lua_newtable(L);
+  I.seen = lua_gettop(L);
+  lua_newtable(L);
+  I.ids = lua_gettop(L);
+  inspect_count(&I, idx, 0);
+  inspect_value(&I, idx, 0);
+  lua_replace(L, start + 1);
+  lua_settop(L, start + 1);
+  return lua_tostring(L, -1);
+}
+
+/* }====================================================== */
+#endif
+
+
 LUALIB_API void luaL_checkversion_ (lua_State *L, lua_Number ver, size_t sz) {
   lua_Number v = lua_version(L);
   if (sz != LUAL_NUMSIZES)  /* check numeric types */
     luaL_error(L, "core and library have incompatible numeric types");
   else if (v != ver)
-    luaL_error(L, "version mismatch: app. needs %f, Lua core provides %f",
-                  (LUAI_UACNUMBER)ver, (LUAI_UACNUMBER)v);
+    luaL_error(L, "version mismatch: app. needs %f, Lua core provides %f", (LUAI_UACNUMBER)ver, (LUAI_UACNUMBER)v);
 }
 

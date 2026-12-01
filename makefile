@@ -18,6 +18,7 @@ FEATURES= \
 	-DGRIT_POWER_LITERAL \
 	-DGRIT_POWER_JOAAT \
 	-DGRIT_POWER_EACH \
+	-DGRIT_POWER_INSPECT \
 	-DGRIT_POWER_WOW \
 	-DGRIT_POWER_READONLY \
 	-DGRIT_POWER_CHRONO \
@@ -35,6 +36,7 @@ FEATURES= \
 	-DGRIT_POWER_UNDUMPHOOK \
 	-DGRIT_POWER_READLINE_HISTORY \
 	-DGRIT_POWER_LIBS \
+	-DGRIT_POWER_TASK \
 	-DGRIT_POWER_INTERP \
 	-DGRIT_POWER_STRBUF \
 	-DGRIT_POWER_STDEXT \
@@ -94,7 +96,7 @@ TESTLIBS= testes/libs/lib1.so testes/libs/lib11.so testes/libs/lib2.so \
 ifeq ($(TEST),)
 test: build build/alt/lua build/tests/lua $(TESTLIBS)
 	cd testes && ulimit -S -s 1100 && ../build/lua -W -e"_port=true" all.lua
-	cd testes && ulimit -S -s 1100 && for f in ext defer lglm readonly json msgpack task; do ../build/alt/lua -W $$f.lua || exit 1; done
+	cd testes && ulimit -S -s 1100 && for f in ext defer lglm readonly json msgpack; do ../build/alt/lua -W $$f.lua || exit 1; done
 	cd testes && ulimit -S -s 1100 && ../build/tests/lua -W -e"_port=true" all.lua
 else
 test: build $(if $(filter defer defer.lua,$(TEST)),build/alt/lua) $(TESTLIBS)

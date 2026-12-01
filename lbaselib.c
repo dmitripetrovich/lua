@@ -660,6 +660,20 @@ static int luaB_joaat (lua_State *L) {
 #endif
 
 
+#if defined(GRIT_POWER_INSPECT)
+static int luaB_inspect (lua_State *L) {
+  luaL_checkany(L, 1);
+  if (lua_isnoneornil(L, 2))
+    luaL_inspect(L, 1, 0);
+  else {
+    luaL_checktype(L, 2, LUA_TTABLE);
+    luaL_inspect(L, 1, 2);
+  }
+  return 1;
+}
+#endif
+
+
 #if defined(GRIT_POWER_WOW)
 static int luaB_scrub (lua_State *L) {
   int i;
@@ -689,6 +703,9 @@ static const luaL_Reg base_funcs[] = {
   {"pairs", luaB_pairs},
 #if defined(GRIT_POWER_EACH)
   {"each", luaB_each},
+#endif
+#if defined(GRIT_POWER_INSPECT)
+  {"inspect", luaB_inspect},
 #endif
   {"pcall", luaB_pcall},
   {"print", luaB_print},

@@ -143,8 +143,11 @@ LUALIB_API void (luaL_checkhook) (lua_State *L, lua_Unsigned steps);
 #define luaL_hooksteps(L,steps,n)	((void)(L), (void)(steps), (void)(n))
 #endif
 
-LUALIB_API void (luaL_requiref) (lua_State *L, const char *modname,
-                                 lua_CFunction openf, int glb);
+#if defined(GRIT_POWER_INSPECT)
+LUALIB_API const char *(luaL_inspect) (lua_State *L, int idx, int opts);
+#endif
+
+LUALIB_API void (luaL_requiref) (lua_State *L, const char *modname, lua_CFunction openf, int glb);
 
 /*
 ** ===============================================================

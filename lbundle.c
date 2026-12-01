@@ -102,7 +102,7 @@
 /* standard library */
 #include "lbaselib.c"
 #include "lcorolib.c"
-#if defined(GRIT_POWER_LIBS)
+#if defined(GRIT_POWER_TASK)
 #include "ltasklib.c"
 #endif
 #include "ldblib.c"
