@@ -1752,6 +1752,9 @@ do  -- strsplit, strjoin, strconcat, tostringall
   assert(p == "a" and q == "" and r == "b")
   local head, tail = string.strsplit(",", "a,")
   assert(head == "a" and tail == "" and string.strsplit(",", "a,b", 1) == "a,b")
+  -- the smallest limit is no limit too (no overflow working out 'limit - 1')
+  assert(select("#", string.strsplit(",", "1,2,3", math.mininteger)) == 3)
+  assert(select("#", string.strsplit(",", "1,2,3", math.maxinteger)) == 3)
 
   assert(string.strconcat() == "" and string.strconcat("x") == "x")
   assert(string.strconcat("a", 1, "b", 2.5) == "a1b2.5")

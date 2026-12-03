@@ -55,6 +55,12 @@ if T.setbudget then
   assert(table.count(t) == 100000)
   n = T.setbudget()
   assert(n >= 90 and n <= 110, n)
+  -- and the C library's own charges (lua_charge: msgpack encoding), which run the
+  -- budget function with the state unlocked like any other
+  T.setbudget(1000)
+  assert(#require("msgpack").pack(t) > 100000)
+  n = T.setbudget()
+  assert(n >= 90, n)
 
   -- the budget function's own work doesn't call it again
   local depth, deepest = 0, 0

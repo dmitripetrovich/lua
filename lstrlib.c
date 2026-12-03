@@ -289,7 +289,7 @@ static int str_split (lua_State *L) {
         lua_pushlstring(L, str, cast_sizet(p - str));
         ++count;
         str = p + 1;
-        if (count == limit - 1)
+        if (limit > 1 && count + 1 == limit)  /* ('limit - 1' overflows for the minimum integer) */
           break;
       }
     }

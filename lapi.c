@@ -1681,7 +1681,9 @@ LUA_API void lua_setbudget (lua_State *L, lua_Budget f, void *ud, int steps) {
 
 
 LUA_API void lua_charge (lua_State *L, int n) {
+  lua_lock(L);  /* the budget function runs unlocked, as from lua_checkhook */
   luaD_charge(L, (l_mem)n);
+  lua_unlock(L);
 }
 #endif
 
