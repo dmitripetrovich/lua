@@ -1641,6 +1641,28 @@ do
   assert(math.lerp(1e308, -1e308, 1) == -1e308 and math.lerp(0.1, 0.7, 1) == 0.7)
   assert(math.lerp(0, 10, 2) == 20 and math.lerp(0, 10, -1) == -10)
   assert(math.lerp(vec3(0, 0, 0), vec3(2, 4, 6), 0.5) == vec3(1, 2, 3))
+
+  -- math.noise(x, y, z) and glm.perlin(v): GLM's Perlin noise (cglm), 0 at
+  -- integer points, y and z default to 0, period 289, NaN/inf give 0
+  local noise, perlin = math.noise, glm.perlin
+  assert(noise(0) == 0 and noise(1, 2, 3) == 0 and noise(-7, 300, -2) == 0)
+  assert(perlin(vec2(3, 4)) == 0 and perlin(vec3(-1, 0, 5)) == 0 and perlin(vec4(1, 2, 3, 4)) == 0)
+  assert(noise(0.25) == noise(0.25, 0, 0) and noise(0.5, 0.25) == noise(0.5, 0.25, 0))
+  assert(noise(0.37, 1.2, 5.5) == perlin(vec3(0.37, 1.2, 5.5)) and noise(0.5, 0.25) ~= 0)
+  assert(perlin(vec2(0.3, 0.7)) ~= 0 and perlin(vec4(0.1, 0.2, 0.3, 0.4)) ~= 0)
+  assert(noise(12.25, -3.5, 0.75) == noise(12.25 + 289, -3.5 - 289, 0.75 + 578))
+  assert(noise(0/0) == 0 and noise(math.huge, 1.5) == 0 and noise(1.5, -math.huge) == 0)
+  assert(perlin(vec2(0/0, 1)) == 0 and perlin(vec3(1, math.huge, 2)) == 0 and perlin(vec4(1, 2, 3, -math.huge)) == 0)
+  local lo, hi, prev = 1, -1, noise(0, 0.37, 0.71)
+  for i = 1, 20000 do
+    local v = noise(i * 0.01, 0.37, 0.71)
+    assert(math.abs(v - prev) < 0.05)  -- smooth
+    lo, hi, prev = math.min(lo, v), math.max(hi, v), v
+  end
+  assert(lo > -1.1 and hi < 1.1 and lo < -0.3 and hi > 0.3)  -- roughly [-1, 1]
+  assert(noise(8000.123, -3000.5, 40.25) ~= noise(8000.124, -3000.5, 40.25))  -- world-sized coordinates
+  assert(not pcall(noise) and not pcall(noise, "x"))
+  assert(not pcall(perlin, 1) and not pcall(perlin, quat(1, 0, 0, 0)))
 end
 
 
@@ -2059,6 +2081,65 @@ do  -- the format byte (after "\27Lua" and the version) must match this build
   local other = ("%s%s%s"):format(res:sub(1, 5), string.char(res:byte(6) ~ 0x0F), res:sub(7))
   local g, msg = load(other, "chunk", "b")
   assert(g == nil and msg:find("format mismatch"))
+end
+
+
+print("testing field reads and method calls through __index tables")
+
+do
+  -- the VM follows chains of __index tables itself (classget); these are the
+  -- cases it must get exactly as 'luaV_finishget' does
+  local Base = { kind = "base" }; Base.__index = Base
+  function Base:name () return "base " .. self.id end
+  local Mid = setmetatable({}, Base); Mid.__index = Mid
+  function Mid:level () return 2 end
+  local Leaf = setmetatable({}, Mid); Leaf.__index = Leaf
+  local o = setmetatable({ id = 7 }, Leaf)
+  assert(o:name() == "base 7" and o:level() == 2 and o.kind == "base")
+  assert(o.missing == nil and o.id == 7)  -- end of the chain, own field
+  local x = o
+  x = x.missing  -- the result goes in the table's own register
+  assert(x == nil)
+  x = o
+  x = x:level()
+  assert(x == 2)
+
+  -- a class changed after the first lookup
+  for round = 1, 3 do
+    assert(o:level() == round + 1)
+    Mid.level = function () return round + 2 end
+  end
+  Leaf.__index = { kind = "other" }
+  assert(o.kind == "other" and o.name == nil)
+  Leaf.__index = Leaf
+
+  -- a function __index down the chain still gets called, with the table it hangs on
+  local seen
+  setmetatable(Base, { __index = function (t, k) seen = t; return k .. "!" end })
+  assert(o.anything == "anything!" and seen == Base)
+  assert(o:name() == "base 7")  -- found before the function
+  setmetatable(Base, nil)
+  assert(o.anything == nil)
+
+  -- a metatable without __index, and __index = false-ish values
+  assert(setmetatable({}, {}).x == nil)
+  local ok = pcall(function () return setmetatable({}, { __index = 1 }).x end)
+  assert(not ok)
+
+  -- a loop of __index tables is still an error
+  local a, b = {}, {}
+  setmetatable(a, { __index = b }); setmetatable(b, { __index = a })
+  local ok2, err = pcall(function () return a.x end)
+  assert(not ok2 and err:find("'__index' chain too long"))
+
+  -- method calls where the call reuses the object's register
+  local acc = setmetatable({ n = 0 }, { __index = { add = function (self) self.n = self.n + 1; return self end } })
+  acc = acc:add(); acc = acc:add():add()
+  assert(acc.n == 3)
+
+  -- vectors keep their own indexing
+  local v = vec3(1, 2, 3)
+  assert(v.x == 1 and v.z == 3 and v.w == nil)
 end
 
 

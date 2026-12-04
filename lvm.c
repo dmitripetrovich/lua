@@ -464,6 +464,44 @@ static void finishgetglm (lua_State *L, const TValue *t, TValue *key, StkId res,
 }
 
 
+/*
+** The usual miss of a field read or a method call: the table 't' hasn't the
+** key, and its metatable's '__index' is a table (a class), whose own
+** '__index' may be a table again (a base class), and so on. This follows
+** that chain with short-string lookups, to the key or to a table with no
+** '__index' (nil), and returns 1. Anything else (a function '__index', a
+** chain too long) returns 0, with 'res' untouched (it may be 't' itself),
+** and goes the general way, 'luaV_finishget', which starts over from 't'.
+*/
+l_sinline int classget (lua_State *L, const TValue *t, TString *key, StkId res) {
+  Table *h = hvalue(t);
+  int loop;
+  for (loop = 0; loop < MAXTAGLOOP; loop++) {
+    const TValue *tm = (h->metatable == NULL) ? NULL : fasttm(L, h->metatable, TM_INDEX);
+    if (tm == NULL) {  /* the end of the chain: nil */
+      setnilvalue(s2v(res));
+      return 1;
+    }
+    if (!ttistable(tm))
+      return 0;
+    h = hvalue(tm);
+    if (!tagisempty(luaH_getshortstr(h, key, s2v(res))))  /* (a miss writes nothing) */
+      return 1;
+  }
+  return 0;
+}
+
+
+/*
+** 'finishgetglm' for a short string key (OP_GETFIELD, OP_SELF): classes
+** first. (Kept out of the opcodes, so a hit runs exactly the code it did.)
+*/
+static void finishgetstr (lua_State *L, const TValue *t, TValue *key, StkId res, lu_byte tag) {
+  if (tag == LUA_VNOTABLE || !classget(L, t, tsvalue(key), res))
+    finishgetglm(L, t, key, res, tag);
+}
+
+
 void luaV_finishsetglm (lua_State *L, const TValue *t, TValue *key, TValue *val, int hres) {
   if (hres == HNOTATABLE && ttismatrix(t))
     lmat_set(L, t, key, val);
@@ -1835,7 +1873,7 @@ LUA_JUMPTABLE_ATTRIBUTE void luaV_execute (lua_State *L, CallInfo *ci) {
         lu_byte tag;
         luaV_fastget(rb, key, s2v(ra), luaH_getshortstr, tag);
         if (tagisempty(tag) && !glmfastget(rb, rc, ra))
-          Protect(finishgetglm(L, rb, rc, ra, tag));
+          Protect(finishgetstr(L, rb, rc, ra, tag));
         vmbreak;
       }
       vmcase(OP_SETTABUP) {
@@ -1926,7 +1964,7 @@ LUA_JUMPTABLE_ATTRIBUTE void luaV_execute (lua_State *L, CallInfo *ci) {
         setobj2s(L, ra + 1, rb);
         luaV_fastget(rb, key, s2v(ra), luaH_getshortstr, tag);
         if (tagisempty(tag) && !glmfastget(rb, rc, ra))
-          Protect(finishgetglm(L, rb, rc, ra, tag));
+          Protect(finishgetstr(L, rb, rc, ra, tag));
         vmbreak;
       }
       vmcase(OP_ADDI) {

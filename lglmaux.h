@@ -164,6 +164,8 @@ LUAI_FUNC int luaglm_angle (lua_State *L);
 LUAI_FUNC int luaglm_quat_axis (lua_State *L);
 LUAI_FUNC int luaglm_quat_for (lua_State *L);
 LUAI_FUNC int luaglm_slerp (lua_State *L);
+LUAI_FUNC int luaglm_perlin (lua_State *L);
+LUAI_FUNC int luaglm_noise (lua_State *L);
 
 LUAI_FUNC int luaglm_translate (lua_State *L);
 LUAI_FUNC int luaglm_scale (lua_State *L);

@@ -1096,6 +1096,7 @@ static const luaL_Reg glsl_ext[] = {
   {"axis", luaglm_quat_axis},
   {"quat_for", luaglm_quat_for},
   {"slerp", luaglm_slerp},
+  {"perlin", luaglm_perlin},
   {"translate", luaglm_translate},
   {"scale", luaglm_scale},
   {"rotate", luaglm_rotate},

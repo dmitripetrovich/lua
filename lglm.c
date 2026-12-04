@@ -2293,6 +2293,51 @@ int luaglm_quat_for(lua_State *L) {
   return luaL_error(L, GLM_UNEXPECTED);
 }
 
+/*
+** perlin(v): GLM's classic Perlin noise (cglm's port of glm::perlin) at a
+** vec2, vec3 or vec4: smooth, roughly in [-1, 1], 0 at integer points.
+** A NaN or infinite component has no cell to find: 0.
+*/
+static lua_Number glm_noise3 (lua_Number x, lua_Number y, lua_Number z) {
+  vec3 p;
+  if (!(x - x == 0 && y - y == 0 && z - z == 0))
+    return 0;
+  p[0] = (float)x; p[1] = (float)y; p[2] = (float)z;
+  return cast_num(glm_perlin_vec3(p));
+}
+
+int luaglm_perlin(lua_State *L) {
+  const TValue *o1 = glm_fasti2v(L, 1);
+  float f;
+  if (ttisvector2(o1)) {
+    vec2 p;
+    glm_vec2_copy(glm_v2(o1), p);
+    f = (p[0] - p[0] == 0 && p[1] - p[1] == 0) ? glm_perlin_vec2(p) : 0.0f;
+  }
+  else if (ttisvector3(o1)) {
+    const float *v = glm_v3(o1);
+    f = (float)glm_noise3(cast_num(v[0]), cast_num(v[1]), cast_num(v[2]));
+  }
+  else if (ttisvector4(o1)) {
+    vec4 p;
+    glm_vec4_copy(glm_v4(o1), p);
+    f = (p[0] - p[0] == 0 && p[1] - p[1] == 0 && p[2] - p[2] == 0 && p[3] - p[3] == 0) ? glm_perlin_vec4(p) : 0.0f;
+  }
+  else
+    return luaL_typeerror(L, 1, "vec2, vec3 or vec4");
+  glm_pushnumber(L, cast_num(f));
+  return 1;
+}
+
+/* math.noise(x [, y [, z]]): Luau's name, over the same noise as perlin(vec3(x, y, z)) */
+int luaglm_noise(lua_State *L) {
+  lua_Number x = luaL_checknumber(L, 1);
+  lua_Number y = luaL_optnumber(L, 2, 0);
+  lua_Number z = luaL_optnumber(L, 3, 0);
+  lua_pushnumber(L, glm_noise3(x, y, z));
+  return 1;
+}
+
 int luaglm_slerp(lua_State *L) {
   TValue *o1 = (TValue *)glm_fasti2v(L, 1);
   TValue *o2 = (TValue *)glm_fasti2v(L, 2);

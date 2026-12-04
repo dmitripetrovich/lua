@@ -959,6 +959,7 @@ static const luaL_Reg mathlib[] = {
 #if defined(GRIT_POWER_STDEXT)
   {"sign", math_sign},
   {"lerp", math_lerp},
+  {"noise", luaglm_noise},
 #endif
   /* placeholders */
   {"random", NULL},
