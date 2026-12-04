@@ -119,6 +119,7 @@ static int throwtype (lua_State *L, const char *fmt, int type) {
 
 #define ERROR_UNSUPPORTED_TYPE "type '%s' is not supported by JSON"
 #define ERROR_UNSUPPORTED_KEY "type '%s' is not supported as a keyorder by JSON"
+#define ERROR_UNSUPPORTED_TABLEKEY "type '%s' is not supported as a key by JSON"
 
 #define LUA_JSON_GUARD "lua_json_guard"
 #define GUARD_BLOCKS 4
@@ -506,7 +507,7 @@ static void populate_unordered_vector (lua_State *L, int idx, const KeyList *key
       }
       default:
 #if defined(LUA_JSON_SANITIZE_KEYS)
-        throwtype(L, ERROR_UNSUPPORTED_KEY, lua_type(L, -2));
+        throwtype(L, ERROR_UNSUPPORTED_TABLEKEY, lua_type(L, -2));
 #endif
         break;
     }
@@ -668,7 +669,7 @@ static void encodeObject (lua_State *L, Encoder *E, int idx, int depth) {
       }
       default: {
 #if defined(LUA_JSON_SANITIZE_KEYS)
-        throwtype(L, ERROR_UNSUPPORTED_KEY, lua_type(L, -2));
+        throwtype(L, ERROR_UNSUPPORTED_TABLEKEY, lua_type(L, -2));
 #endif
         lua_pop(L, 1);
         continue;

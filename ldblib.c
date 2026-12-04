@@ -472,8 +472,11 @@ static int db_traceback (lua_State *L) {
   if (msg == NULL && !lua_isnoneornil(L, arg + 1))  /* non-string 'msg'? */
     lua_pushvalue(L, arg + 1);  /* return it untouched */
   else {
-    int level = (int)luaL_optinteger(L, arg + 2, (L == L1) ? 1 : 0);
-    luaL_traceback(L, L1, msg, level);
+    lua_Integer level = luaL_optinteger(L, arg + 2, (L == L1) ? 1 : 0);
+    /* clamp: no stack is that deep, and 'int' arithmetic on the level must not overflow */
+    if (level < -1) level = -1;
+    else if (level > INT_MAX / 2) level = INT_MAX / 2;
+    luaL_traceback(L, L1, msg, (int)level);
   }
   return 1;
 }

@@ -93,10 +93,9 @@ static int utflen (lua_State *L) {
   lua_Integer posi = u_posrelat(luaL_optinteger(L, 2, 1), len);
   lua_Integer posj = u_posrelat(luaL_optinteger(L, 3, -1), len);
   int lax = lua_toboolean(L, 4);
-  luaL_argcheck(L, 1 <= posi && --posi <= (lua_Integer)len, 2,
-                   "initial position out of bounds");
-  luaL_argcheck(L, --posj < (lua_Integer)len, 3,
-                   "final position out of bounds");
+  size_t steps = 0;  /* charged as the loop goes, so a huge string can't outrun the budget */
+  luaL_argcheck(L, 1 <= posi && --posi <= (lua_Integer)len, 2, "initial position out of bounds");
+  luaL_argcheck(L, --posj < (lua_Integer)len, 3, "final position out of bounds");
   while (posi <= posj) {
     const char *s1 = utf8_decode(s + posi, NULL, !lax);
     if (s1 == NULL) {  /* conversion error? */
@@ -106,8 +105,9 @@ static int utflen (lua_State *L) {
     }
     posi = ct_diff2S(s1 - s);
     n++;
+    luaL_hooksteps(L, &steps, 1);
   }
-  luaL_checkhook(L, l_castS2U(n));
+  luaL_checkhook(L, steps);
   lua_pushinteger(L, n);
   return 1;
 }
@@ -185,14 +185,16 @@ static int byteoffset (lua_State *L) {
   const char *s = luaL_checklstring(L, 1, &len);
   lua_Integer n  = luaL_checkinteger(L, 2);
   lua_Integer posi = (n >= 0) ? 1 : cast_st2S(len) + 1;
-  lua_Integer start;
+  size_t steps = 0;
   posi = u_posrelat(luaL_optinteger(L, 3, posi), len);
   luaL_argcheck(L, 1 <= posi && --posi <= (lua_Integer)len, 3,
                    "position out of bounds");
-  start = posi;
   if (n == 0) {
     /* find beginning of current byte sequence */
-    while (posi > 0 && iscontp(s + posi)) posi--;
+    while (posi > 0 && iscontp(s + posi)) {
+      posi--;
+      luaL_hooksteps(L, &steps, 1);
+    }
   }
   else {
     if (iscontp(s + posi))
@@ -203,6 +205,7 @@ static int byteoffset (lua_State *L) {
           posi--;
         } while (posi > 0 && iscontp(s + posi));
         n++;
+        luaL_hooksteps(L, &steps, 1);
       }
     }
     else {
@@ -212,10 +215,11 @@ static int byteoffset (lua_State *L) {
           posi++;
         } while (iscontp(s + posi));  /* (cannot pass final '\0') */
         n--;
+        luaL_hooksteps(L, &steps, 1);
       }
     }
   }
-  luaL_checkhook(L, l_castS2U((posi > start) ? posi - start : start - posi));
+  luaL_checkhook(L, steps);
   if (n != 0) {  /* did not find given character? */
     luaL_pushfail(L);
     return 1;
@@ -238,9 +242,10 @@ static int byteoffset (lua_State *L) {
 ** Number of UTF-16 code units needed for 's[0 .. len-1]', or -1 if it is
 ** not well-formed UTF-8 (code points beyond the BMP take a surrogate pair)
 */
-static lua_Integer utf8_to_utf16_length(const char *s, size_t len) {
+static lua_Integer utf8_to_utf16_length(lua_State *L, const char *s, size_t len) {
   const char *end = s + len;
   lua_Integer n = 0;
+  size_t steps = 0;
   while (s < end) {
     l_uint32 code;
     const char *next = utf8_decode(s, &code, 1);
@@ -248,7 +253,9 @@ static lua_Integer utf8_to_utf16_length(const char *s, size_t len) {
       return -1;
     n += (code > 0xFFFF) ? 2 : 1;
     s = next;
+    luaL_hooksteps(L, &steps, 1);
   }
+  luaL_checkhook(L, steps);
   return n;
 }
 
@@ -277,12 +284,12 @@ static int strcmputf8i(lua_State *L) {
   const char *s1 = luaL_checklstring(L, 1, &l1);
   const char *s2 = luaL_checklstring(L, 2, &l2);
   size_t n1 = 0, n2 = 0;
-  lua_Unsigned steps = 0;
+  size_t steps = 0;
   while (n1 < l1 && n2 < l2) {
     l_uint32 c1, c2;
     n1 += utf8_foldnext(s1 + n1, &c1);
     n2 += utf8_foldnext(s2 + n2, &c2);
-    steps++;
+    luaL_hooksteps(L, &steps, 1);
     if (c1 != c2) {
       luaL_checkhook(L, steps);
       lua_pushinteger(L, c1 < c2 ? -1 : 1);
@@ -307,8 +314,7 @@ static int utf16len (lua_State *L) {
   luaL_argcheck(L, --posj < (lua_Integer)len, 3, "final position out of bounds");
 
   len = (posi <= posj) ? (size_t)(posj - posi + 1) : 0;  /* empty if j < i */
-  lua_pushinteger(L, utf8_to_utf16_length(s + posi, len));
-  luaL_checkhook(L, len);
+  lua_pushinteger(L, utf8_to_utf16_length(L, s + posi, len));
   return 1;
 }
 #endif
@@ -338,9 +344,11 @@ static int utf8sub (lua_State *L) {
   int lax = lua_toboolean(L, 4);
   const char *end = s + len, *p, *start;
   lua_Integer n = 0, k;
-  for (p = s; p < end; p = utf8_step(L, s, p, end, lax))
+  size_t steps = 0;
+  for (p = s; p < end; p = utf8_step(L, s, p, end, lax)) {
     n++;
-  luaL_checkhook(L, n);
+    luaL_hooksteps(L, &steps, 1);
+  }
   if (i < 0)
     i = (i < -n) ? 1 : n + i + 1;
   else if (i == 0)
@@ -350,13 +358,19 @@ static int utf8sub (lua_State *L) {
   else if (j > n)
     j = n;
   if (i > j) {
+    luaL_checkhook(L, steps);
     lua_pushliteral(L, "");
     return 1;
   }
-  for (p = s, k = 1; k < i; k++)
+  for (p = s, k = 1; k < i; k++) {
     p = utf8_step(L, s, p, end, lax);
-  for (start = p; k <= j; k++)
+    luaL_hooksteps(L, &steps, 1);
+  }
+  for (start = p; k <= j; k++) {
     p = utf8_step(L, s, p, end, lax);
+    luaL_hooksteps(L, &steps, 1);
+  }
+  luaL_checkhook(L, steps);
   lua_pushlstring(L, start, (size_t)(p - start));
   return 1;
 }
@@ -368,14 +382,16 @@ static int utf8reverse (lua_State *L) {
   const char *s = luaL_checklstring(L, 1, &len);
   int lax = lua_toboolean(L, 2);
   const char *end = s + len, *p = s;
+  size_t steps = 0;
   luaL_Buffer b;
   char *out = luaL_buffinitsize(L, &b, len);
   while (p < end) {
     const char *q = utf8_step(L, s, p, end, lax);
     memcpy(out + (len - (size_t)(q - s)), p, (size_t)(q - p));
     p = q;
+    luaL_hooksteps(L, &steps, 1);
   }
-  luaL_checkhook(L, len);
+  luaL_checkhook(L, steps);
   luaL_pushresultsize(&b, len);
   return 1;
 }
@@ -425,6 +441,7 @@ static int utf8width (lua_State *L) {
     int lax = lua_toboolean(L, 2);
     const char *end = s + len, *p = s;
     lua_Integer w = 0;
+    size_t steps = 0;
     while (p < end) {
       l_uint32 code;
       const char *q = utf8_decode(p, &code, !lax);
@@ -432,8 +449,9 @@ static int utf8width (lua_State *L) {
         return luaL_error(L, "%s at byte %I", MSGInvalid, (LUAI_UACINT)(p - s + 1));
       w += utf8_cpwidth(code);
       p = q;
+      luaL_hooksteps(L, &steps, 1);
     }
-    luaL_checkhook(L, len);
+    luaL_checkhook(L, steps);
     lua_pushinteger(L, w);
   }
   return 1;

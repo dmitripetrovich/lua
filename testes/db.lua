@@ -715,6 +715,10 @@ assert(string.find(debug.traceback("hi"), "^hi\n"))
 assert(not string.find(debug.traceback("hi"), "'debug.traceback'"))
 assert(string.find(debug.traceback("hi", 0), "'traceback'"))
 assert(string.find(debug.traceback(), "^stack traceback:\n"))
+-- levels beyond any stack (and beyond 'int') give an empty traceback, not a wrapped level or an overflow
+for _, level in ipairs{math.mininteger, -2^31, 2^31 - 1, 2^31, 2^32 + 1, math.maxinteger} do
+  assert(debug.traceback("hi", level) == "hi\nstack traceback:")
+end
 
 do  -- C-function names in traceback
   local st, msg = (function () return pcall end)()(debug.traceback)

@@ -61,6 +61,30 @@ if T.setbudget then
   assert(#require("msgpack").pack(t) > 100000)
   n = T.setbudget()
   assert(n >= 90, n)
+  -- the utf8 functions charge as their loops go, not once at the end, so the
+  -- budget can stop them partway through a huge string
+  local text, conts = ("aé"):rep(50000), "\xC2" .. ("\x80"):rep(100000)
+  local charged = {
+    function () return utf8.len(text) end,
+    function () return utf8.offset(text, 100000) end,
+    function () return utf8.offset(conts, 0, #conts) end,
+    utf8.len16 and function () return utf8.len16(text) end,
+    utf8.strcmputf8i and function () return utf8.strcmputf8i(text, text) end,
+    utf8.sub and function () return utf8.sub(text, 2, -2) end,
+    utf8.reverse and function () return utf8.reverse(text) end,
+    utf8.width and function () return utf8.width(text) end,
+  }
+  for i = 1, 8 do
+    if charged[i] then
+      T.setbudget(1000)
+      charged[i]()
+      n = T.setbudget()
+      assert(n >= 90, ("utf8 case %d: %d budget calls"):format(i, n))
+    end
+  end
+  T.setbudget(1000, function () error("out of budget", 0) end)
+  local ok, err = pcall(utf8.len, text)
+  assert(not ok and err == "out of budget" and T.setbudget() == 1)
 
   -- the budget function's own work doesn't call it again
   local depth, deepest = 0, 0
