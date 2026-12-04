@@ -667,6 +667,53 @@ do
 end
 
 
+print("testing long chains of futures")
+
+do
+  -- each task wakes on one future and resolves the next: the whole chain runs
+  -- inside the first resolve, without nesting a C call per link
+  local n = 10000
+  local fs = {}
+  for i = 1, n do fs[i] = task.future() end
+  for i = 1, n - 1 do
+    task.spawn(function () fs[i + 1]:resolve(fs[i]:await() + 1) end)
+  end
+  local last
+  task.spawn(function () last = fs[n]:await() end)
+  assert(fs[1]:resolve(1))
+  assert(last == n)
+
+  -- the same through onsettled callbacks
+  for i = 1, n do fs[i] = task.future() end
+  for i = 1, n - 1 do
+    fs[i]:onsettled(function (_, v) fs[i + 1]:resolve(v + 1) end)
+  end
+  fs[n]:onsettled(function (_, v) last = v end)
+  fs[1]:resolve(1)
+  assert(last == n)
+  noerrors()
+
+  -- a future settled by a waiter wakes its own waiters after the rest of the
+  -- outer future's waiters, and all before the outer resolve returns
+  local order = {}
+  local f1, f2 = task.future(), task.future()
+  task.spawn(function () f1:await(); f2:resolve(); order[#order + 1] = "a" end)
+  task.spawn(function () f2:await(); order[#order + 1] = "c" end)
+  f1:onsettled(function () order[#order + 1] = "b" end)
+  f1:resolve()
+  assert(table.concat(order) == "abc")
+
+  -- a queued waiter cancelled before its turn stays asleep
+  local g1, g2 = task.future(), task.future()
+  local woke = false
+  local sleeper = task.spawn(function () g2:await(); woke = true end)
+  task.spawn(function () g1:await(); g2:resolve(); task.cancel(sleeper) end)
+  g1:resolve()
+  assert(not woke and coroutine.status(sleeper) == "dead")
+  noerrors()
+end
+
+
 print("testing the built-in clock and run")
 
 do

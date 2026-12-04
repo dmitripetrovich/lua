@@ -44,7 +44,9 @@ enum {
   UV_RETHROWN,
   UV_HANDLER,
   UV_CLOCK,
-  UV_COUNT = UV_CLOCK
+  UV_QUEUE,
+  UV_DRAIN,
+  UV_COUNT = UV_DRAIN
 };
 
 enum {
@@ -81,6 +83,8 @@ typedef struct Scheduler {
   double now;
   double origin;
   int stepping;
+  int settling;  /* a settle is waking waiters (further up the C stack) */
+  lua_Integer qhead, qtail;  /* the wake queue (UV_QUEUE): pairs of waiters, future */
 } Scheduler;
 
 typedef struct Future {
@@ -498,10 +502,67 @@ static void callsettled (lua_State *L, int fn, int fi) {
 }
 
 
+/* wakes the waiters (in the table at 'wt') of the settled future at 'fi' */
+static void wake (lua_State *L, int wt, int fi) {
+  int top = lua_gettop(L);
+  lua_Integer w, count = (lua_Integer)lua_rawlen(L, wt);
+  for (w = 1; w <= count; w++) {
+    int wi = top + 1;
+    lua_rawgeti(L, wt, w);
+    if (lua_isthread(L, wi)) {
+      int waits;
+      uvget(L, UV_WAITING, wi);
+      waits = lua_rawequal(L, -1, fi);
+      lua_pop(L, 1);
+      if (waits) {
+        uvclear(L, UV_WAITING, wi);
+        unschedule(L, wi);
+        if (costatus(L, lua_tothread(L, wi)) == CO_SUSPENDED)
+          resumetask(L, wi, 0);
+      }
+    }
+    else
+      callsettled(L, wi, fi);
+    lua_settop(L, top);
+  }
+}
+
+
+/* wakes everything in the wake queue, oldest first (run protected by settle) */
+static int drain (lua_State *L) {
+  Scheduler *s = sched(L);
+  lua_settop(L, 0);
+  getuv(L, UV_QUEUE);
+  while (s->qhead < s->qtail) {
+    lua_Integer at = s->qhead;
+    lua_rawgeti(L, 1, at + 1);
+    lua_rawgeti(L, 1, at + 2);
+    lua_pushnil(L);
+    lua_rawseti(L, 1, at + 1);
+    lua_pushnil(L);
+    lua_rawseti(L, 1, at + 2);
+    s->qhead = at + 2;
+    wake(L, 2, 3);
+    lua_settop(L, 1);
+  }
+  s->qhead = s->qtail = 0;
+  return 0;
+}
+
+
+/*
+** The waiters wake through a queue rather than straight from here: a woken
+** task (or onsettled callback) that settles another future would otherwise
+** nest a settle inside this one, and a long enough chain of futures would
+** overflow the C stack, killing a task and stranding everything after it.
+** Only the outermost settle drains the queue, so a settle inside a woken
+** waiter queues its own waiters and returns; they all still wake before the
+** outermost settle returns.
+*/
 static int settle (lua_State *L, int fi, int state, int first, int n, int trace) {
+  Scheduler *s = sched(L);
   Future *f = (Future *)lua_touserdata(L, fi);
   int i, top = lua_gettop(L);
-  lua_Integer w, count;
   if (f->state != FUTURE_PENDING)
     return 0;
   lua_createtable(L, n, 0);
@@ -524,25 +585,20 @@ static int settle (lua_State *L, int fi, int state, int first, int n, int trace)
   }
   lua_pushnil(L);
   lua_setiuservalue(L, fi, FUV_WAITERS);
-  count = (lua_Integer)lua_rawlen(L, top + 1);
-  for (w = 1; w <= count; w++) {
-    int wi = top + 2;
-    lua_rawgeti(L, top + 1, w);
-    if (lua_isthread(L, wi)) {
-      int waits;
-      uvget(L, UV_WAITING, wi);
-      waits = lua_rawequal(L, -1, fi);
-      lua_pop(L, 1);
-      if (waits) {
-        uvclear(L, UV_WAITING, wi);
-        unschedule(L, wi);
-        if (costatus(L, lua_tothread(L, wi)) == CO_SUSPENDED)
-          resumetask(L, wi, 0);
-      }
-    }
-    else
-      callsettled(L, wi, fi);
-    lua_settop(L, top + 1);
+  getuv(L, UV_QUEUE);
+  lua_pushvalue(L, top + 1);
+  lua_rawseti(L, -2, s->qtail + 1);
+  lua_pushvalue(L, fi);
+  lua_rawseti(L, -2, s->qtail + 2);
+  s->qtail += 2;
+  if (!s->settling) {
+    int status;
+    s->settling = 1;
+    getuv(L, UV_DRAIN);
+    status = lua_pcall(L, 0, 0, 0);
+    s->settling = 0;  /* what an error leaves in the queue wakes with the next settle */
+    if (status != LUA_OK)
+      lua_error(L);
   }
   lua_settop(L, top);
   return 1;
@@ -1312,6 +1368,11 @@ LUAMOD_API int luaopen_task (lua_State *L) {
     lua_newtable(L);
     lua_setiuservalue(L, si, i);
   }
+  lua_newtable(L);
+  lua_setiuservalue(L, si, UV_QUEUE);
+  lua_pushvalue(L, si);
+  lua_pushcclosure(L, drain, 1);
+  lua_setiuservalue(L, si, UV_DRAIN);
   luaL_newmetatable(L, TASK_SCHEDULER);
   lua_pushcfunction(L, sched_gc);
   lua_setfield(L, -2, "__gc");
